@@ -9,7 +9,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,9 +25,53 @@ _INITIALIZED_GUARD = threading.Lock()
 _MAX_INITIALIZED_JOURNALS = 1024
 
 
+class _JournalBurst:
+    """Hold at most one committed handle while other writers use this inode."""
+
+    def __init__(self):
+        self.writers = 0
+        self.keeper: sqlite3.Connection | None = None
+
+
+_JOURNAL_BURSTS: dict[tuple[int, int], _JournalBurst] = {}
+
+
+@contextmanager
+def _usage_transaction(path, key):
+    from .interaction_store import _sqlite_write_slot
+
+    with _INITIALIZED_GUARD:
+        burst = _JOURNAL_BURSTS.get(key)
+        if burst is None:
+            burst = _JOURNAL_BURSTS[key] = _JournalBurst()
+        burst.writers += 1
+    try:
+        with _sqlite_write_slot(path, True, budget_seconds=0.5) as timeout:
+            # Each caller owns its transaction. Only the final close may run on a different thread.
+            db = sqlite3.connect(path, timeout=timeout, check_same_thread=False)
+            try:
+                with db:
+                    yield db
+                with _INITIALIZED_GUARD:
+                    if burst.writers > 1 and burst.keeper is None:
+                        burst.keeper = db
+            finally:
+                if burst.keeper is not db:
+                    db.close()
+    finally:
+        with _INITIALIZED_GUARD:
+            burst.writers -= 1
+            drained = not burst.writers
+            if drained:
+                _JOURNAL_BURSTS.pop(key)
+        if drained and burst.keeper is not None:
+            burst.keeper.close()
+
+
 def _reset_initialized_journals() -> None:
-    global _INITIALIZED_JOURNALS, _INITIALIZED_GUARD
+    global _INITIALIZED_JOURNALS, _INITIALIZED_GUARD, _JOURNAL_BURSTS
     _INITIALIZED_JOURNALS = set()
+    _JOURNAL_BURSTS = {}
     _INITIALIZED_GUARD = threading.Lock()
 
 
@@ -148,7 +192,6 @@ def record_attempt(
 ) -> bool:
     """Logging failure must never retry a paid request or replace its result."""
     from .audit import JournalReference, observe_journal
-    from .interaction_store import _sqlite_write_slot
 
     identity = (request_id, application, function, provider, model)
     try:
@@ -186,8 +229,7 @@ def record_attempt(
             reference["day"] if reference else None,
         )
         initialized_now = False
-        with _sqlite_write_slot(path, True, budget_seconds=0.5) as timeout, \
-                closing(sqlite3.connect(path, timeout=timeout)) as db, db:
+        with _usage_transaction(path, journal_key) as db:
             if _is_journal_initialized(journal_key):
                 db.execute("PRAGMA synchronous=NORMAL")
                 try:
