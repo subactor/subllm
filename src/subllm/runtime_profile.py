@@ -12,11 +12,13 @@ import copy
 import json
 import math
 import os
+import re
 import stat
 import tempfile
 import threading
 from contextvars import ContextVar
 from dataclasses import replace
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -123,9 +125,10 @@ class ProfileError(ValueError):
 class GatewayError(RuntimeError):
     """An unconfirmed gateway request; no provider fallback was attempted."""
 
-    def __init__(self, message, *, status=None):
+    def __init__(self, message, *, status=None, receipt_id=None):
         super().__init__(message)
         self.status = status
+        self.receipt_id = receipt_id
 
 
 def default_profile():
@@ -397,7 +400,7 @@ class GatewayClient:
             raise ProfileError("AI gateway profile is disabled")
         self.application = application
 
-    def _request(self, path, *, payload=None, timeout=30, role="configuration"):
+    def _request(self, path, *, payload=None, timeout=30, role="configuration", request_id=None):
         gateway = self.profile["gateway"]
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode() if payload is not None else None
         if body is not None and len(body) > MAX_EXCHANGE_BYTES:
@@ -407,30 +410,52 @@ class GatewayClient:
             "X-Subactor-Application": self.application,
             "X-Subactor-Function": role,
         }
+        if request_id is not None:
+            headers["X-Request-Id"] = request_id
         if gateway["api_key"]:
             headers["Authorization"] = "Bearer " + gateway["api_key"]
         request = Request(
             gateway["url"] + path, data=body, headers=headers, method="POST" if body is not None else "GET"
         )
+        evidence = {}
+
+        def observe(response):
+            if request_id is not None:
+                evidence["status"] = response.getcode()
+                values = response.headers.get_all("X-OQLLM-Receipt-Id", [])
+                if len(values) == 1 and re.fullmatch(r"[0-9a-f]{32}", values[0]):
+                    evidence["receipt_id"] = values[0]
+
         try:
             with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout) as response:
+                observe(response)
                 raw = response.read(MAX_EXCHANGE_BYTES + 1)
         except HTTPError as error:
-            error.close()
-            raise GatewayError("OQLLM inference was rejected", status=error.code) from None
-        except (URLError, OSError, TimeoutError):
-            raise GatewayError("OQLLM inference could not be confirmed") from None
+            with error:
+                observe(error)
+            raise GatewayError("OQLLM inference was rejected", status=error.code, receipt_id=evidence.get("receipt_id")) from None
+        except (URLError, OSError, HTTPException):
+            raise GatewayError("OQLLM inference could not be confirmed", **evidence) from None
         if len(raw) > MAX_EXCHANGE_BYTES:
-            raise GatewayError("OQLLM response exceeds the size limit")
+            raise GatewayError("OQLLM response exceeds the size limit", **evidence)
         try:
             result = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
-            raise GatewayError("OQLLM returned invalid JSON") from None
+            raise GatewayError("OQLLM returned invalid JSON", **evidence) from None
         if not isinstance(result, dict) or result.get("error"):
-            raise GatewayError("OQLLM returned an inference error")
-        return result
+            raise GatewayError("OQLLM returned an inference error", **evidence)
+        return (result, evidence) if request_id is not None else result
+
+    def infer_decision_with_receipt(self, payload, *, request_id):
+        """Return the decision body and transport evidence observed on this HTTP response."""
+        if not isinstance(request_id, str) or not re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{32})", request_id):
+            raise ProfileError("Invalid decision request ID")
+        return self._infer("decision", payload, request_id=request_id)
 
     def infer(self, role, payload):
+        return self._infer(role, payload)
+
+    def _infer(self, role, payload, *, request_id=None):
         if role not in (*ROLES, *AUTONOMY_ROLES) or not isinstance(payload, dict):
             raise ProfileError("Invalid AI inference role or request")
         if role not in self.profile["roles"]:
@@ -494,6 +519,8 @@ class GatewayClient:
             request = {**payload, "model": config["model"], "offline": True, "timeout": timeout}
             if keep_alive is not None:
                 request["keep_alive"] = keep_alive
+            if request_id is not None:
+                return self._request(ENDPOINTS["decision"], payload=request, timeout=timeout, role=role, request_id=request_id)
             return self._request(ENDPOINTS["decision"], payload=request, timeout=timeout, role=role)
         request = {**payload, **parameters, "model": config["model"]}
         if is_llm_role:
