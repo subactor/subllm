@@ -433,7 +433,9 @@ class GatewayClient:
         except HTTPError as error:
             with error:
                 observe(error)
-            raise GatewayError("OQLLM inference was rejected", status=error.code, receipt_id=evidence.get("receipt_id")) from None
+            raise GatewayError(
+                "OQLLM inference was rejected", status=error.code, receipt_id=evidence.get("receipt_id")
+            ) from None
         except (URLError, OSError, HTTPException):
             raise GatewayError("OQLLM inference could not be confirmed", **evidence) from None
         if len(raw) > MAX_EXCHANGE_BYTES:
@@ -520,7 +522,9 @@ class GatewayClient:
             if keep_alive is not None:
                 request["keep_alive"] = keep_alive
             if request_id is not None:
-                return self._request(ENDPOINTS["decision"], payload=request, timeout=timeout, role=role, request_id=request_id)
+                return self._request(
+                    ENDPOINTS["decision"], payload=request, timeout=timeout, role=role, request_id=request_id
+                )
             return self._request(ENDPOINTS["decision"], payload=request, timeout=timeout, role=role)
         request = {**payload, **parameters, "model": config["model"]}
         if is_llm_role:
