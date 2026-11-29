@@ -846,3 +846,38 @@ def test_usage_journal_parallel_burst_persists_all_attempts_within_budget():
         total += len(results)
     assert query_usage({"limit": 100})["summary"]["attempts"] == total == 32
 
+
+
+def test_overlapping_writes_keep_the_wal_until_the_last_caller_exits(monkeypatch):
+    from contextlib import contextmanager
+
+    from subllm import interaction_store
+
+    first_entered, second_joined, let_second_write = (threading.Event() for _ in range(3))
+    slot = interaction_store._sqlite_write_slot
+
+    @contextmanager
+    def coordinate(path, write, **kwargs):
+        if first_entered.is_set():
+            second_joined.set()
+            assert let_second_write.wait(15)
+        with slot(path, write, **kwargs) as timeout:
+            first_entered.set()
+            assert second_joined.wait(15)
+            yield timeout
+
+    monkeypatch.setattr(interaction_store, "_sqlite_write_slot", coordinate)
+    wal = Path(str(journal_path()) + "-wal")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(record, request_id="first", strict=True)
+        assert first_entered.wait(15)
+        two = pool.submit(record, request_id="second", strict=True)
+        try:
+            assert one.result(timeout=15)
+            assert wal.is_file()
+            assert query_usage({})["summary"]["attempts"] == 1
+        finally:
+            let_second_write.set()
+        assert two.result(timeout=15)
+    assert not wal.exists()
+    assert query_usage({})["summary"]["attempts"] == 2
