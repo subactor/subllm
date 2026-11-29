@@ -13,9 +13,7 @@
     "TODO.md",
     "project/TICKETS.md",
     "src/subllm/runtime_profile.py",
-    "tests/test_runtime_profile.py",
-    "VERSION",
-    "pyproject.toml"
+    "tests/test_runtime_profile.py"
   ],
   "forbiddenPaths": [
     "project/ticket-*/user-*.md"
