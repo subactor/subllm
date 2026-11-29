@@ -138,6 +138,7 @@ def gateway_servers():
                 {
                     "port": self.server.server_port,
                     "path": self.path,
+                    "request_id": self.headers.get("X-Request-Id"),
                     "payload": payload,
                     "auth": self.headers.get("Authorization"),
                 }
@@ -149,8 +150,11 @@ def gateway_servers():
                     return
             body = json.dumps({"model": payload["model"], "ok": True,
                                "message": {"role": "assistant", "content": "test"}}).encode()
+            body = getattr(self.server, "body_override", body)
             self.send_response(self.server.result_status)
             self.send_header("Content-Length", str(len(body)))
+            for receipt in getattr(self.server, "receipt_ids", []):
+                self.send_header("X-OQLLM-Receipt-Id", receipt)
             self.end_headers()
             self.wfile.write(body)
 
@@ -326,3 +330,31 @@ def test_autonomy_roles_and_context_budget_admission(gateway_servers):
     client.infer("generator", {"messages": [{"role": "user", "content": "hi"}]})
     assert seen[0]["path"] == "/v1/decide" and seen[0]["payload"]["keep_alive"] == 0
     assert seen[1]["path"] == "/api/chat" and seen[1]["payload"]["options"]["num_ctx"] == 256
+
+def test_decision_receipt_is_bound_to_one_http_exchange(gateway_servers):
+    servers, seen, _, _ = gateway_servers
+    server = servers[0]
+    client = GatewayClient(configured(f"http://127.0.0.1:{server.server_port}"))
+    request_id = "12" * 8
+    packet = {"questions": [{"id": "check", "type": "choice", "options": {"ok": "ok"}}]}
+    server.receipt_ids = ["ab" * 16]
+    result, receipt = client.infer_decision_with_receipt(packet, request_id=request_id)
+    assert result["ok"] and receipt == {"status": 200, "receipt_id": "ab" * 16}
+    assert seen[-1]["request_id"] == request_id and "request_id" not in seen[-1]["payload"]
+    for invalid in ([], ["invalid"], ["ab" * 16, "ab" * 16]):
+        server.receipt_ids = invalid
+        _, receipt = client.infer_decision_with_receipt(packet, request_id=request_id)
+        assert receipt == {"status": 200}
+    server.result_status, server.receipt_ids = 503, ["cd" * 16]
+    with pytest.raises(GatewayError) as failure:
+        client.infer_decision_with_receipt(packet, request_id=request_id)
+    assert (failure.value.status, failure.value.receipt_id) == (503, "cd" * 16)
+    with pytest.raises(ProfileError):
+        client.infer_decision_with_receipt(packet, request_id="not-an-opaque-id")
+    server.result_status = 200
+    assert client.infer("decision", packet) == result
+    assert seen[-1]["request_id"] is None
+    server.body_override = b"invalid JSON"
+    with pytest.raises(GatewayError, match="invalid JSON") as invalid:
+        client.infer_decision_with_receipt(packet, request_id=request_id)
+    assert (invalid.value.status, invalid.value.receipt_id) == (200, "cd" * 16)
