@@ -89,11 +89,13 @@ def run_cli(
     label: str,
     max_bytes: int = MAX_BYTES,
     output_complete: Callable[[bytes], bool] | None = None,
+    extra_env: Mapping[str, str] | None = None,
 ) -> bytes:
     """Run one fixed CLI invocation and return bounded stdout.
 
     The child gets its own session so a timeout terminates the whole process
-    group, including descendants that outlive the CLI itself.
+    group, including descendants that outlive the CLI itself. ``extra_env`` adds
+    transport-specific, non-secret variables on top of the allowlisted environment.
     """
     from .client_workers import _terminate_worker_process_group
 
@@ -105,7 +107,7 @@ def run_cli(
             stdin.seek(0)
         process = subprocess.Popen(
             list(argv), stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL, cwd=root,
-            env=child_environment(), start_new_session=True,
+            env={**child_environment(), **(extra_env or {})}, start_new_session=True,
         )
         completed = False
         deadline = time.monotonic() + timeout_seconds

@@ -7,6 +7,7 @@ enabled; the working root is a private empty directory.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -23,11 +24,26 @@ from .cli_common import (
 from .errors import CompletionError
 
 _CODE = "SUBLLM-CLAUDE"
+# Optional operator setting: run the CLI with another Claude Code login, e.g. an
+# alias such as ``CLAUDE_CONFIG_DIR=~/.claude2 claude``. Only this variable is passed.
+CONFIG_DIR_ENV = "SUBLLM_CLAUDE_CONFIG_DIR"
 _USAGE_KEYS = {
     "input_tokens": ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
     "output_tokens": ("output_tokens",),
     "cached_input_tokens": ("cache_read_input_tokens",),
 }
+
+
+def config_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return ``CLAUDE_CONFIG_DIR`` for the child when the operator configured one."""
+    value = (os.environ if environ is None else environ).get(CONFIG_DIR_ENV, "").strip()
+    if not value:
+        return {}
+    path = Path(value).expanduser()
+    if not path.is_absolute() or not path.is_dir():
+        raise CompletionError(f"{CONFIG_DIR_ENV} must name an existing absolute directory",
+                              diagnostic_code=f"{_CODE}-CONFIG-DIR")
+    return {"CLAUDE_CONFIG_DIR": str(path)}
 
 
 def invoke(
@@ -40,6 +56,7 @@ def invoke(
     if executable is None:
         raise CompletionError("local Claude Code executable unavailable",
                               diagnostic_code=f"{_CODE}-UNAVAILABLE")
+    extra_env = config_environment()
     mode, schema = response_mode(response_format, name="Claude")
     prompt = render_prompt(messages, json_object=mode == "json_object").encode()
     if len(prompt) > MAX_BYTES:
@@ -52,7 +69,7 @@ def invoke(
         if mode == "json_schema":
             argv += ["--json-schema", json.dumps(schema, separators=(",", ":"))]
         data = run_cli(argv, stdin_bytes=prompt, timeout_seconds=timeout_seconds, root=root,
-                       code_prefix=_CODE, label="Claude")
+                       code_prefix=_CODE, label="Claude", extra_env=extra_env)
     try:
         result = json.loads(data)
         if not isinstance(result, dict) or result.get("type") != "result":
