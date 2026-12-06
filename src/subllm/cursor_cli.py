@@ -40,6 +40,8 @@ def invoke(
     messages: Sequence[Mapping[str, Any]],
     timeout_seconds: float,
     response_format: Mapping[str, Any] | None,
+    *,
+    account_env: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     if model != "auto":
         raise CompletionError("Cursor CLI transport currently supports only explicit Auto routing",
@@ -66,7 +68,8 @@ def invoke(
         argv = [executable, "--print", "--trust", "--mode", "ask", "--model", model,
                 "--output-format", "json", "--workspace", str(root), prompt]
         data = run_cli(argv, stdin_bytes=None, timeout_seconds=timeout_seconds, root=root,
-                       code_prefix=_CODE, label="Cursor CLI", output_complete=_terminal_result)
+                       code_prefix=_CODE, label="Cursor CLI", output_complete=_terminal_result,
+                       extra_env=account_env)
     try:
         result = json.loads(data)
         if not isinstance(result, dict):

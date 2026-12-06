@@ -970,12 +970,18 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
 
         if path in {"", "/", "/health"}:
-            self._json(200, {
+            from .cli_accounts import account_hub_status
+
+            health_payload: dict[str, Any] = {
                 "status": "ok",
                 "service": "subllm-proxy",
                 "version": _package_version(),
                 "upstream_ollama": is_upstream_ollama_alive(self.ollama_upstream, fresh=True),
-            })
+            }
+            hub_status = account_hub_status()
+            if hub_status is not None:
+                health_payload["account_hub"] = hub_status
+            self._json(200, health_payload)
             return
 
         if path in {"/v1/models", "/api/tags"}:

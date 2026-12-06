@@ -51,12 +51,14 @@ def invoke(
     messages: Sequence[Mapping[str, Any]],
     timeout_seconds: float,
     response_format: Mapping[str, Any] | None,
+    *,
+    account_env: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     executable = shutil.which("claude")
     if executable is None:
         raise CompletionError("local Claude Code executable unavailable",
                               diagnostic_code=f"{_CODE}-UNAVAILABLE")
-    extra_env = config_environment()
+    extra_env = dict(account_env) if account_env else config_environment()
     mode, schema = response_mode(response_format, name="Claude")
     prompt = render_prompt(messages, json_object=mode == "json_object").encode()
     if len(prompt) > MAX_BYTES:

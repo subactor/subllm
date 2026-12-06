@@ -1,0 +1,31 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-250",
+  "summary": "feat(cli): add llm-account-hub multi-account rotation for CLI transports",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-250/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/agy_cli.py",
+    "src/subllm/claude_cli.py",
+    "src/subllm/cli_accounts.py",
+    "src/subllm/client_routes.py",
+    "src/subllm/codex_cli.py",
+    "src/subllm/cursor_cli.py",
+    "src/subllm/proxy.py",
+    "tests/test_cli_account_rotation.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

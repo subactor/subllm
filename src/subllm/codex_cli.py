@@ -25,6 +25,8 @@ def invoke(
     messages: Sequence[Mapping[str, Any]],
     timeout_seconds: float,
     response_format: Mapping[str, Any] | None,
+    *,
+    account_env: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     from .client_workers import _terminate_worker_process_group
 
@@ -61,6 +63,8 @@ def invoke(
         environment = {k: v for k, v in os.environ.items()
                        if k in {"HOME", "CODEX_HOME", "PATH", "LANG", "LC_ALL", "TMPDIR",
                                 "SYSTEMROOT", "WINDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"}}
+        if account_env:
+            environment.update(account_env)
         events_path = root / "events.jsonl"
         with (root / "prompt.json").open("wb+") as stdin, events_path.open("wb") as stdout:
             stdin.write(prompt)
