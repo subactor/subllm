@@ -35,6 +35,7 @@ _TRANSPORT_AUTH_SUBDIRS: dict[str, tuple[str, ...]] = {
 
 _COOLDOWN_LOCK = threading.Lock()
 _COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
+_MODEL_FAILURE_UNTIL: dict[tuple[str, str, str], float] = {}
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ def reset_account_cooldowns() -> None:
     """Clear in-memory per-account cooldown state (intended for tests)."""
     with _COOLDOWN_LOCK:
         _COOLDOWN_UNTIL.clear()
+        _MODEL_FAILURE_UNTIL.clear()
 
 
 def _source_env(environ: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -181,17 +183,25 @@ def cooldown_seconds(*, environ: Mapping[str, str] | None = None) -> float:
     return value
 
 
+def _slot_cooldown_until(transport: str, slot_id: str, model: str | None) -> float:
+    quota_until = _COOLDOWN_UNTIL.get((transport, slot_id), 0.0)
+    model_until = _MODEL_FAILURE_UNTIL.get((transport, slot_id, model), 0.0) if model else 0.0
+    return max(quota_until, model_until)
+
+
 def _candidate_slots(
     transport: str,
     slots: tuple[AccountSlot, ...],
     now: float,
+    *,
+    model: str | None = None,
 ) -> list[AccountSlot]:
     with _COOLDOWN_LOCK:
-        active = [slot for slot in slots if _COOLDOWN_UNTIL.get((transport, slot.slot_id), 0.0) <= now]
+        active = [slot for slot in slots if _slot_cooldown_until(transport, slot.slot_id, model) <= now]
         if active:
             return active
         # When every slot is cooled down, probe only the earliest-expiring one once.
-        return [min(slots, key=lambda s: _COOLDOWN_UNTIL.get((transport, s.slot_id), 0.0))]
+        return [min(slots, key=lambda s: _slot_cooldown_until(transport, s.slot_id, model))]
 
 
 def invoke_with_account_rotation(
@@ -199,6 +209,7 @@ def invoke_with_account_rotation(
     call_slot: Callable[[float, Mapping[str, str] | None], tuple[str, dict[str, Any]]],
     *,
     timeout_seconds: float,
+    model: str | None = None,
     environ: Mapping[str, str] | None = None,
     now_fn: Callable[[], float] = time.monotonic,
 ) -> tuple[str, dict[str, Any]]:
@@ -208,7 +219,7 @@ def invoke_with_account_rotation(
         return call_slot(timeout_seconds, None)
 
     quota_cd = cooldown_seconds(environ=environ)
-    candidates = _candidate_slots(transport, slots, now_fn())
+    candidates = _candidate_slots(transport, slots, now_fn(), model=model)
     deadline = now_fn() + timeout_seconds
     last_exc: CompletionError | None = None
 
@@ -226,16 +237,19 @@ def invoke_with_account_rotation(
                 last_exc = exc
                 continue
             if code.endswith("-FAILED"):
+                cd_until = now_fn() + min(FAILED_COOLDOWN_CAP_SECONDS, quota_cd)
                 with _COOLDOWN_LOCK:
-                    _COOLDOWN_UNTIL[(transport, slot.slot_id)] = now_fn() + min(
-                        FAILED_COOLDOWN_CAP_SECONDS,
-                        quota_cd,
-                    )
+                    if model:
+                        _MODEL_FAILURE_UNTIL[(transport, slot.slot_id, model)] = cd_until
+                    else:
+                        _COOLDOWN_UNTIL[(transport, slot.slot_id)] = cd_until
                 last_exc = exc
                 continue
             raise
         with _COOLDOWN_LOCK:
             _COOLDOWN_UNTIL.pop((transport, slot.slot_id), None)
+            if model:
+                _MODEL_FAILURE_UNTIL.pop((transport, slot.slot_id, model), None)
         return content, usage
 
     if last_exc is None:
@@ -259,6 +273,7 @@ def account_hub_status(
         now = now_fn()
         slots_map: dict[str, list[str]] = {}
         cooled_map: dict[str, list[str]] = {}
+        model_cooled: dict[str, dict[str, list[str]]] = {}
         with _COOLDOWN_LOCK:
             for transport in sorted(_TRANSPORT_AUTH_SUBDIRS):
                 slots = resolve_account_slots(transport, environ=env)
@@ -268,6 +283,16 @@ def account_hub_status(
                     for slot in slots
                     if _COOLDOWN_UNTIL.get((transport, slot.slot_id), 0.0) > now
                 ]
-        return {"configured": True, "slots": slots_map, "cooled_down": cooled_map}
+                per_model: dict[str, list[str]] = {}
+                for slot in slots:
+                    for (t_key, s_key, m_key), until in sorted(_MODEL_FAILURE_UNTIL.items()):
+                        if t_key == transport and s_key == slot.slot_id and until > now:
+                            per_model.setdefault(m_key, []).append(slot.slot_id)
+                if per_model:
+                    model_cooled[transport] = per_model
+        status: dict[str, Any] = {"configured": True, "slots": slots_map, "cooled_down": cooled_map}
+        if model_cooled:
+            status["model_cooled_down"] = model_cooled
+        return status
     except CompletionError as exc:
         return {"configured": False, "error": exc.diagnostic_code or CONFIG_ERROR_CODE}
