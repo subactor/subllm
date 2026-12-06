@@ -317,4 +317,116 @@ def test_account_hub_status_reports_error_on_bad_config(tmp_path):
     assert bad == {"configured": False, "error": cli_accounts.CONFIG_ERROR_CODE}
     good = cli_accounts.account_hub_status(environ={cli_accounts.HOMES_DIR_ENV: str(_make_hub(tmp_path))})
     assert good is not None and good["configured"] is True
+    assert "model_cooled_down" not in good
     assert json.loads(json.dumps(good))["slots"]["cursor-cli"] == ["default", "prototypowanie"]
+
+
+def test_failed_cooldown_is_scoped_per_model_and_clears_on_recovery(tmp_path, monkeypatch):
+    hub = _make_hub(tmp_path)
+    monkeypatch.setenv(cli_accounts.HOMES_DIR_ENV, str(hub))
+    monkeypatch.setenv(cli_accounts.ACCOUNTS_ENV, "default,prototypowanie")
+
+    seen: list[tuple[str, str]] = []
+    should_fail_sonnet = [True]
+
+    def fake_agy_invoke(model, messages, timeout_seconds, response_format, *, account_env=None):
+        slot = "default" if not account_env else Path(account_env["HOME"]).name
+        seen.append((model, slot))
+        if model == "claude-sonnet-5" and should_fail_sonnet[0]:
+            raise CompletionError("unsupported model on agy", diagnostic_code="SUBLLM-AGY-FAILED")
+        return f"{model}:{slot}", {"input_tokens": 1, "output_tokens": 1}
+
+    monkeypatch.setattr(agy_cli, "invoke", fake_agy_invoke)
+
+    def _route(model_name: str) -> ResolvedRoute:
+        return ResolvedRoute(
+            application="app",
+            application_name="App",
+            application_url="https://example.invalid",
+            function="fn",
+            provider="agy",
+            model=model_name,
+            priority=1,
+            api_base="",
+            api_key_env="",
+            litellm_model=f"agy/{model_name}",
+            wire_model=model_name,
+            extra_headers={},
+            transport="agy-cli",
+            api_key="",
+        )
+
+    with pytest.raises(CompletionError) as exc:
+        client_routes._invoke_route(
+            _route("claude-sonnet-5"), MESSAGES, timeout_seconds=15.0, request_id="r-1",
+            response_format=None, cwd=tmp_path,
+        )
+    assert exc.value.diagnostic_code == "SUBLLM-AGY-FAILED"
+    assert seen == [("claude-sonnet-5", "default"), ("claude-sonnet-5", "prototypowanie")]
+
+    status = cli_accounts.account_hub_status()
+    assert status is not None
+    assert status["cooled_down"]["agy-cli"] == []
+    assert status["model_cooled_down"] == {"agy-cli": {"claude-sonnet-5": ["default", "prototypowanie"]}}
+
+    # Healthy model on the same accounts still starts with default cleanly.
+    seen.clear()
+    resp = client_routes._invoke_route(
+        _route("gemini-4-hydrogen-medium"), MESSAGES, timeout_seconds=15.0, request_id="r-2",
+        response_format=None, cwd=tmp_path,
+    )
+    assert resp.content == "gemini-4-hydrogen-medium:default"
+    assert seen == [("gemini-4-hydrogen-medium", "default")]
+
+    # Recovery probe on claude-sonnet-5 clears default from model_cooled_down.
+    seen.clear()
+    should_fail_sonnet[0] = False
+    resp2 = client_routes._invoke_route(
+        _route("claude-sonnet-5"), MESSAGES, timeout_seconds=15.0, request_id="r-3",
+        response_format=None, cwd=tmp_path,
+    )
+    assert resp2.content == "claude-sonnet-5:default"
+    assert seen == [("claude-sonnet-5", "default")]
+    status_after = cli_accounts.account_hub_status()
+    assert status_after is not None
+    assert status_after["model_cooled_down"] == {"agy-cli": {"claude-sonnet-5": ["prototypowanie"]}}
+
+
+def test_quota_429_cooldown_remains_account_wide_across_models(tmp_path):
+    hub = _make_hub(tmp_path)
+    env = {
+        cli_accounts.HOMES_DIR_ENV: str(hub),
+        cli_accounts.ACCOUNTS_ENV: "default,prototypowanie",
+        cli_accounts.COOLDOWN_SECONDS_ENV: "120",
+    }
+    now = [2000.0]
+    calls: list[tuple[str, str]] = []
+
+    def make_call(model_name: str):
+        def _call(_timeout_s: float, acc_env):
+            slot = "default" if not acc_env else Path(acc_env["HOME"]).name
+            calls.append((model_name, slot))
+            if slot == "default":
+                raise CompletionError("quota exceeded", diagnostic_code="SUBLLM-CLAUDE-HTTP-429")
+            return f"{model_name}:{slot}", {"input_tokens": 1, "output_tokens": 1}
+
+        return _call
+
+    c1, _ = cli_accounts.invoke_with_account_rotation(
+        "claude-cli", make_call("claude-sonnet-5"), timeout_seconds=15.0,
+        model="claude-sonnet-5", environ=env, now_fn=lambda: now[0],
+    )
+    assert c1 == "claude-sonnet-5:prototypowanie"
+    assert calls == [("claude-sonnet-5", "default"), ("claude-sonnet-5", "prototypowanie")]
+
+    calls.clear()
+    c2, _ = cli_accounts.invoke_with_account_rotation(
+        "claude-cli", make_call("claude-opus-5"), timeout_seconds=15.0,
+        model="claude-opus-5", environ=env, now_fn=lambda: now[0] + 5.0,
+    )
+    assert c2 == "claude-opus-5:prototypowanie"
+    assert calls == [("claude-opus-5", "prototypowanie")]
+    status = cli_accounts.account_hub_status(environ=env, now_fn=lambda: now[0] + 5.0)
+    assert status is not None
+    assert status["cooled_down"]["claude-cli"] == ["default"]
+    assert "model_cooled_down" not in status

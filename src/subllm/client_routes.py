@@ -156,7 +156,10 @@ def _invoke_route(
 
         try:
             content, usage = invoke_with_account_rotation(
-                route.transport, _call_cli, timeout_seconds=timeout_seconds,
+                route.transport,
+                _call_cli,
+                timeout_seconds=timeout_seconds,
+                model=route.wire_model,
             )
         except CompletionError as exc:
             prefix = {"codex-cli": "SUBLLM-CODEX-", "claude-cli": "SUBLLM-CLAUDE-",
