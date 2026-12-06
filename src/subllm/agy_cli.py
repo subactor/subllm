@@ -32,6 +32,8 @@ def invoke(
     messages: Sequence[Mapping[str, Any]],
     timeout_seconds: float,
     response_format: Mapping[str, Any] | None,
+    *,
+    account_env: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     executable = shutil.which("agy")
     if executable is None:
@@ -51,7 +53,7 @@ def invoke(
             argv += ["--json-schema", str(schema_path)]
         argv.append(f"--print={prompt}")
         data = run_cli(argv, stdin_bytes=None, timeout_seconds=timeout_seconds, root=root,
-                       code_prefix=_CODE, label="Antigravity")
+                       code_prefix=_CODE, label="Antigravity", extra_env=account_env)
     try:
         result = json.loads(data)
         if not isinstance(result, dict):

@@ -144,11 +144,20 @@ def _invoke_route(
                              cwd=cwd, policy_file=policy_file)
     if route.transport in CLI_EXECUTABLES:
         from . import agy_cli, claude_cli, codex_cli, cursor_cli
+        from .cli_accounts import invoke_with_account_rotation
 
         invoke = {"codex-cli": codex_cli, "claude-cli": claude_cli, "agy-cli": agy_cli,
                   "cursor-cli": cursor_cli}[route.transport].invoke
+
+        def _call_cli(rem: float, acc_env: Mapping[str, str] | None) -> tuple[str, dict[str, Any]]:
+            if acc_env is None:
+                return invoke(route.wire_model, messages, rem, response_format)
+            return invoke(route.wire_model, messages, rem, response_format, account_env=acc_env)
+
         try:
-            content, usage = invoke(route.wire_model, messages, timeout_seconds, response_format)
+            content, usage = invoke_with_account_rotation(
+                route.transport, _call_cli, timeout_seconds=timeout_seconds,
+            )
         except CompletionError as exc:
             prefix = {"codex-cli": "SUBLLM-CODEX-", "claude-cli": "SUBLLM-CLAUDE-",
                       "agy-cli": "SUBLLM-AGY-", "cursor-cli": "SUBLLM-CURSOR-CLI-"}[route.transport]
