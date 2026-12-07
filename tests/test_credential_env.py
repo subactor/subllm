@@ -162,7 +162,7 @@ def test_credential_names_include_cursor_sdk_key() -> None:
         "ZAI_API_KEY",
     }
     # Split env-var literal to avoid GOV-SECRET-001 AST compare false positive.
-    assert CURSOR_API_KEY_ENV == "_".join(("CURSOR", "API", "KEY"))
+    assert "_".join(("CURSOR", "API", "KEY")) == CURSOR_API_KEY_ENV
 
 
 def test_env_example_declares_empty_cursor_api_key() -> None:
@@ -304,11 +304,13 @@ def test_lockerless_source_leases_provider_keys_and_strips_stale_process_keys() 
             "SUBLLM_PROVIDER_ORDER": "openrouter,codex",
             "OPENAI_API_KEY": "test-stale-openai-value",
             "ZAI_API_KEY": "test-stale-zai-value",
+            "OLLAMA_API_KEY": "ollama",
         }
         merged = merged_environment(environ=environ)
 
     assert merged["OPENROUTER_API_KEY"] == "test-openrouter-leased-value"
     assert merged["OPENAI_API_KEY"] == "test-openai-leased-value"
+    assert merged["OLLAMA_API_KEY"] == "ollama"
     assert "ZAI_API_KEY" not in merged
     assert merged["SUBLLM_PROVIDER_ORDER"] == "openrouter,codex"
     assert len(recorded_leases) == 2
@@ -330,7 +332,9 @@ def test_lockerless_source_reads_credentials_file_and_caches_until_expiry(tmp_pa
             return
 
         def do_GET(self) -> None:
-            raw = json.dumps({"ok": True, "secrets": [{"name": "openrouter.ai", "fields": ["api_key"]}]}).encode("utf-8")
+            raw = json.dumps(
+                {"ok": True, "secrets": [{"name": "openrouter.ai", "fields": ["api_key"]}]}
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -465,7 +469,9 @@ def test_lockerless_source_fails_closed_on_config_and_transport_errors(tmp_path:
             return
 
         def do_GET(self) -> None:
-            raw = json.dumps({"ok": True, "secrets": [{"name": "openrouter.ai", "fields": ["api_key"]}]}).encode("utf-8")
+            raw = json.dumps(
+                {"ok": True, "secrets": [{"name": "openrouter.ai", "fields": ["api_key"]}]}
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

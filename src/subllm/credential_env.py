@@ -57,6 +57,9 @@ _LOCKERLESS_PROVIDER_LEASES: tuple[tuple[str, str, str], ...] = (
     ("CURSOR_API_KEY", "api.cursor.com", "https://api.cursor.com"),
     ("OPENROUTER_API_KEY", "openrouter.ai", "https://openrouter.ai"),
 )
+_LOCKERLESS_MANAGED_CREDENTIAL_NAMES: tuple[str, ...] = tuple(
+    env_name for env_name, _, _ in _LOCKERLESS_PROVIDER_LEASES
+)
 _LOCKERLESS_CACHE_LOCK = threading.Lock()
 _LOCKERLESS_CACHE: dict[tuple[str, str, int, str], tuple[float, dict[str, str]]] = {}
 _PLACEHOLDER_PARTS = (
@@ -420,10 +423,13 @@ def load_lockerless_environment(
 def _overlay_authoritative_credentials(
     base: Mapping[str, str],
     authoritative: Mapping[str, str],
+    *,
+    managed_names: Iterable[str] | None = None,
 ) -> dict[str, str]:
-    """Replace every declared provider credential in base solely from authoritative entries."""
+    """Replace every managed provider credential in base solely from authoritative entries."""
     merged = dict(base)
-    for name in credential_names():
+    names = credential_names() if managed_names is None else managed_names
+    for name in names:
         merged.pop(name, None)
         if name in authoritative:
             merged[name] = authoritative[name]
@@ -448,7 +454,11 @@ def merged_environment(
         return _overlay_authoritative_credentials({**shared, **environment}, shared)
     if source == "lockerless":
         leased = load_lockerless_environment(environ=environment)
-        return _overlay_authoritative_credentials(environment, leased)
+        return _overlay_authoritative_credentials(
+            environment,
+            leased,
+            managed_names=_LOCKERLESS_MANAGED_CREDENTIAL_NAMES,
+        )
     if environ is not None:
         return environ
     merged = load_shared_environment(cwd=cwd)
