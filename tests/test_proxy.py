@@ -1115,3 +1115,148 @@ def test_proxy_routes_slashed_catalog_model_and_rejects_unknown_slashed_route(pr
     assert err_status == 500
     assert err_body["error"]["code"] == "COMPLETION_FAILED"
     assert "unknown SubLLM route: missing-app/missing-fn" in err_body["error"]["message"]
+
+
+def _post_raw_bytes(base_url: str, path: str, raw: bytes, headers: dict[str, str] | None = None) -> tuple[int, dict]:
+    req_headers = {"Content-Type": "application/json", **(headers or {})}
+    req = Request(f"{base_url}{path}", data=raw, headers=req_headers, method="POST")
+    try:
+        with urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except HTTPError as error:
+        with error:
+            return error.code, json.loads(error.read().decode("utf-8"))
+
+
+def test_strict_post_json_matrix_returns_typed_400_without_backend_dispatch(proxy_server, monkeypatch):
+    from subllm import audio
+
+    base_url, _ = proxy_server
+    dispatches: list[str] = []
+
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *a, **kw: True)
+    monkeypatch.setattr(
+        proxy.SubLLMProxyHandler,
+        "_execute_model_or_route",
+        lambda *a, **kw: dispatches.append("chat") or CompletionResponse("ok", "ollama", "test"),
+    )
+    monkeypatch.setattr(proxy.SubLLMProxyHandler, "_forward_upstream", lambda *a, **kw: dispatches.append("forward"))
+    monkeypatch.setattr(audio, "transcribe", lambda *a, **kw: dispatches.append("stt") or {"ok": True})
+    monkeypatch.setattr(audio, "synthesize", lambda *a, **kw: dispatches.append("tts") or {"ok": True})
+    monkeypatch.setattr(proxy, "complete", lambda *a, **kw: dispatches.append("complete"))
+
+    paths = (
+        "/v1/decide",
+        "/api/chat",
+        "/v1/chat/completions",
+        "/api/generate",
+        "/api/show",
+        "/v1/decide/warmup",
+        "/v1/speech/transcribe",
+        "/v1/speech/synthesize",
+        "/api/embeddings",
+    )
+    cases = (
+        (b"[]", "INVALID_REQUEST"),
+        (b"[1, 2]", "INVALID_REQUEST"),
+        (b"null", "INVALID_REQUEST"),
+        (b'"text"', "INVALID_REQUEST"),
+        (b"12", "INVALID_REQUEST"),
+        (b"true", "INVALID_REQUEST"),
+        (b'{"a":1,"a":2}', "INVALID_REQUEST"),
+        (b'{"x":NaN}', "INVALID_REQUEST"),
+        (b'{"x":Infinity}', "INVALID_REQUEST"),
+        (b'{"x":-Infinity}', "INVALID_REQUEST"),
+        (b"[" * 1200 + b"]" * 1200, "INVALID_REQUEST"),
+        (b"0", "PROXY-001"),
+        (b"{not json", "PROXY-001"),
+        (b'{"prompt":"\xff\xfe"}', "PROXY-001"),
+        (b"[" * 1200, "PROXY-001"),
+    )
+    for path in paths:
+        for raw_body, expected_code in cases:
+            status, body = _post_raw_bytes(base_url, path, raw_body)
+            assert status == 400, (path, raw_body[:32], status, body)
+            assert body["error"]["code"] == expected_code, (path, raw_body[:32], body)
+            assert isinstance(body["error"]["message"], str) and body["error"]["message"]
+    assert dispatches == []
+
+
+def test_malformed_json_errors_never_leak_prompts_or_credentials_and_preserve_following_requests(
+    proxy_server, monkeypatch
+):
+    base_url, _ = proxy_server
+    secret_prompt = "SECRET_PROMPT_DO_NOT_LEAK"
+    secret_key = "sk_secret_credential_key"
+    monkeypatch.setattr(proxy.adaptive, "policy", lambda *a, **kw: None)
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *a, **kw: False)
+
+    seen_calls: list[str] = []
+
+    def fake_complete(application, function, messages, **kwargs):
+        seen_calls.append(f"{application}/{function}")
+        return CompletionResponse(
+            content="recovered",
+            provider="ollama",
+            model="qwen3-coder:30b",
+            usage={"input_tokens": 2, "output_tokens": 1},
+            finish_reason="stop",
+        )
+
+    monkeypatch.setattr(proxy, "complete", fake_complete)
+
+    malicious_bodies = [
+        f'["{secret_prompt}", "{secret_key}"]'.encode(),
+        f'{{"{secret_key}": 1, "{secret_key}": 2}}'.encode(),
+        b'{"' + secret_key.encode() + b'": NaN}',
+        f'{{"{secret_prompt}": "\xff\xfe"'.encode("latin-1"),
+    ]
+    for raw in malicious_bodies:
+        status, body = _post_raw_bytes(base_url, "/v1/chat/completions", raw)
+        assert status == 400
+        serialized = json.dumps(body)
+        assert secret_prompt not in serialized
+        assert secret_key not in serialized
+
+    assert seen_calls == []
+    ok_status, ok_body, _ = _request(
+        "POST",
+        f"{base_url}/v1/chat/completions",
+        {
+            "model": "subllm/auto",
+            "messages": [{"role": "user", "content": "ok"}],
+            "unknown_extra_field": "ignored-cleanly",
+        },
+    )
+    assert ok_status == 200
+    assert ok_body["choices"][0]["message"]["content"] == "recovered"
+    assert seen_calls == ["subactor-proxy/chat"]
+
+
+def test_incomplete_post_body_returns_400_proxy_error(proxy_server):
+    import socket
+    from urllib.parse import urlparse
+
+    base_url, _ = proxy_server
+    parsed = urlparse(base_url)
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=5) as sock:
+        sock.sendall(
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: 10\r\n"
+            b"\r\n"
+            b"{}"
+        )
+        sock.shutdown(socket.SHUT_WR)
+        raw_response = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            raw_response += chunk
+    header_block, _, body_bytes = raw_response.partition(b"\r\n\r\n")
+    assert b"400" in header_block.splitlines()[0]
+    parsed_error = json.loads(body_bytes.decode("utf-8"))
+    assert parsed_error["error"]["code"] == "PROXY-001"
+    assert parsed_error["error"]["message"] == "request body is incomplete"
