@@ -1,0 +1,88 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-262",
+  "summary": "Re-ignore private .subactor runtime subtrees after negation",
+  "workstream": "governance",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-262/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    ".gitignore"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "a1c6f7156d04c7ce1ee646fd7849572246ec5666",
+    "targetBranch": "main",
+    "outcome": "Keep private .subactor runtime subtrees ignored even for root-only ignore readers after !.subactor/** while preserving .subactor/manifest.json visibility (Fixes #275).",
+    "nonGoals": [
+      "Modify .subactor/.gitignore or locked governance manifests",
+      "Modify application or test files outside governance workstream"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Re-ignore /.subactor/leases/, /.subactor/sessions/, /.subactor/recovery/, /.subactor/receipts/, /.subactor/cache/, and /.subactor/snapshots/ immediately after !.subactor/** in root .gitignore so root-only ignore parsers match git behavior without changing locked .subactor/.gitignore.",
+      "components": [
+        {
+          "name": "subllm-gitignore-governance",
+          "paths": [
+            ".gitignore"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restore the previous root .gitignore rules."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "git diff -- .gitignore"
+        ],
+        "evidence": "Root .gitignore re-ignores all six private .subactor runtime directories immediately after !.subactor/** without altering other files."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "todo2code loadIgnoreMatcher check"
+        ],
+        "evidence": "loadIgnoreMatcher treats .subactor/manifest.json and src/subllm/cli.py as visible (false) and ignores paths under .subactor/cache/execution/ and .subactor/leases/ (true)."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "./project/governance-check.sh",
+          "pytest -q tests/test_credential_env.py",
+          "wellman check"
+        ],
+        "evidence": "Governance check, pytest credential env check, and wellman check pass with zero errors."
+      }
+    ]
+  }
+}
