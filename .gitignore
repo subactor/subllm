@@ -42,6 +42,16 @@ uv.lock
 !.subactor/
 !.subactor/**
 
+# Re-ignore private local-runtime .subactor subtrees after the `.subactor/**`
+# negation above so root-only ignore readers (such as todo2code) never scan
+# ephemeral pytest/execution caches or leases.
+/.subactor/leases/
+/.subactor/sessions/
+/.subactor/recovery/
+/.subactor/receipts/
+/.subactor/cache/
+/.subactor/snapshots/
+
 # Generated Python caches remain private under script publication allowlists.
 scripts/**/__pycache__/
 scripts/**/*.py[cod]
