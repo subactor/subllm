@@ -64,7 +64,11 @@ def test_expansion_budget_rejects_compressed_bombs_and_concatenated_members(tmp_
         module.read_extraction(output)
 
 
-@pytest.mark.parametrize('payload', [b'not gzip', gzip.compress(b'{}')[:-1], gzip.compress(b'{}') + b'invalid'])
+@pytest.mark.parametrize(
+    'payload',
+    [b'not gzip', gzip.compress(b'{}', mtime=0)[:-1], gzip.compress(b'{}', mtime=0) + b'invalid'],
+    ids=['plain-bytes', 'truncated-gzip', 'trailing-bytes'],
+)
 def test_invalid_or_truncated_extraction_fails_closed(tmp_path, payload):
     from subllm.code_context import read_extraction
 

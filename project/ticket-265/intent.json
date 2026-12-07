@@ -1,0 +1,80 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-265",
+  "summary": "Make gzip payloads deterministic in test_code_context",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-265/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "tests/test_code_context.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "5d96ecedd8e562458c8228ee2194bb3cdd532924",
+    "targetBranch": "main",
+    "outcome": "Keep parametrized gzip payloads and pytest node IDs in tests/test_code_context.py deterministic across 1-second collection boundaries for pytest-xdist workers (Fixes #277).",
+    "nonGoals": [
+      "Modify any production code under src/subllm/",
+      "Change test assertions in test_invalid_or_truncated_extraction_fails_closed"
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 15,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Pass mtime=0 to gzip.compress calls and specify explicit ids=['plain-bytes', 'truncated-gzip', 'trailing-bytes'] in @pytest.mark.parametrize on test_invalid_or_truncated_extraction_fails_closed.",
+      "components": [
+        {
+          "name": "subllm-code-context-tests",
+          "paths": [
+            "tests/test_code_context.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restore the previous parametrize decorator."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python3 -m pytest -q tests/test_code_context.py"
+        ],
+        "evidence": "All tests in tests/test_code_context.py pass with deterministic parametrize IDs."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "ruff check --no-respect-gitignore tests/test_code_context.py",
+          "./project/governance-check.sh"
+        ],
+        "evidence": "Ruff and governance checks pass cleanly."
+      }
+    ]
+  }
+}
