@@ -1,0 +1,82 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-257",
+  "summary": "Support fail-closed Lockerless credential leases via SUBLLM_CREDENTIAL_SOURCE=lockerless (#265)",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-257/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/credential_env.py",
+    "tests/test_credential_env.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "70bfdc0a0d3357616013704c74196f77164d2ed3",
+    "targetBranch": "main",
+    "outcome": "Add SUBLLM_CREDENTIAL_SOURCE=lockerless with fail-closed credential loading, HTTPS/redirect enforcement, lease caching, and stale key stripping in src/subllm/credential_env.py (Closes #265).",
+    "nonGoals": [
+      "Change existing process or shared credential modes beyond validating the new lockerless mode",
+      "Write plaintext API keys to local dotenv files or store credentials in repository history"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Resolve provider API keys via urllib HTTP calls to Lockerless /api/v1/secrets and /api/v1/secrets/{name}/lease using private credentials files or SUBLLM_LOCKERLESS_TOKEN, reusing _validate_file and an authoritative credential overlay helper without adding third-party dependencies.",
+      "components": [
+        {
+          "name": "subllm-credential-env",
+          "paths": [
+            "src/subllm/credential_env.py",
+            "tests/test_credential_env.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restrict SUBLLM_CREDENTIAL_SOURCE to process and shared modes."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_credential_env.py tests/test_health.py tests/test_proxy.py tests/test_runtime_profile.py"
+        ],
+        "evidence": "Loopback Lockerless lease, cache expiry, fail-closed errors, health, proxy, and runtime profile suites pass."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Governance and Wellman checks pass with 0 errors."
+      }
+    ]
+  }
+}
