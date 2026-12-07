@@ -1044,3 +1044,74 @@ def test_hf_co_local_ollama_tag_forwards_with_options_while_unknown_route_fails_
     })
     assert bad_status == 400 and bad_body["error"]["code"] == "INVALID_REQUEST"
     assert len(forwarded) == 1
+
+
+def test_proxy_routes_subllm_auto_and_honors_valid_app_headers(proxy_server, monkeypatch):
+    base_url, _ = proxy_server
+    calls = []
+    monkeypatch.setattr(proxy.adaptive, "policy", lambda *a, **kw: None)
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *a: False)
+
+    def fake_complete(application, function, messages, **kwargs):
+        calls.append((application, function, messages))
+        return CompletionResponse(
+            content="auto-routed",
+            provider="ollama",
+            model="qwen3-coder:30b",
+            usage={"input_tokens": 3, "output_tokens": 1},
+            finish_reason="stop",
+        )
+
+    monkeypatch.setattr(proxy, "complete", fake_complete)
+    status, body, headers = _request("POST", f"{base_url}/v1/chat/completions", {
+        "model": "subllm/auto",
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert status == 200
+    assert body["choices"][0]["message"]["content"] == "auto-routed"
+    assert headers.get("X-Subactor-Provider") == "ollama"
+
+    status2, body2, _ = _request("POST", f"{base_url}/v1/chat/completions", {
+        "model": "subllm/auto",
+        "messages": [{"role": "user", "content": "hi"}],
+    }, headers={"X-Subactor-Application": "koru-agent", "X-Subactor-Function": "planning-assistant"})
+    assert status2 == 200
+    assert body2["choices"][0]["message"]["content"] == "auto-routed"
+    assert calls == [
+        ("subactor-proxy", "chat", [{"role": "user", "content": "hi"}]),
+        ("koru-agent", "planning-assistant", [{"role": "user", "content": "hi"}]),
+    ]
+
+
+def test_proxy_routes_slashed_catalog_model_and_rejects_unknown_slashed_route(proxy_server, monkeypatch):
+    base_url, _ = proxy_server
+    direct_calls = []
+    monkeypatch.setattr(proxy.adaptive, "policy", lambda *a, **kw: None)
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *a: False)
+
+    def fake_direct(model, messages, **kwargs):
+        direct_calls.append((model, kwargs.get("application"), kwargs.get("function")))
+        return CompletionResponse(
+            content="slashed-ok",
+            provider="openrouter",
+            model=model,
+            usage={"input_tokens": 2, "output_tokens": 1},
+            finish_reason="stop",
+        )
+
+    monkeypatch.setattr(proxy, "_complete_model_direct", fake_direct)
+    status, body, _ = _request("POST", f"{base_url}/v1/chat/completions", {
+        "model": "z-ai/glm-5.3",
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert status == 200
+    assert body["choices"][0]["message"]["content"] == "slashed-ok"
+    assert direct_calls == [("z-ai/glm-5.3", "subactor-proxy", "chat")]
+
+    err_status, err_body, _ = _request("POST", f"{base_url}/v1/chat/completions", {
+        "model": "missing-app/missing-fn",
+        "messages": [{"role": "user", "content": "hi"}],
+    })
+    assert err_status == 500
+    assert err_body["error"]["code"] == "COMPLETION_FAILED"
+    assert "unknown SubLLM route: missing-app/missing-fn" in err_body["error"]["message"]
