@@ -1483,18 +1483,45 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 function=func or "chat", timeout_seconds=effective_timeout,
                 request_id=req_id, response_format=response_format)
 
-        # 1. Direct application/function notation e.g. "koru-agent/queue-executor"
+        # 1. Explicit auto-routed alias advertised by OQLLM/TellMesh
+        if clean_model == "subllm/auto":
+            target_app, target_func = (
+                (app, func) if (app and func and (app, func) in ROUTES) else ("subactor-proxy", "chat")
+            )
+            return complete(
+                target_app,
+                target_func,
+                messages,
+                timeout_seconds=effective_timeout,
+                request_id=req_id,
+                response_format=response_format,
+            )
+
+        # 2. Direct application/function notation e.g. "koru-agent/queue-executor"
         if "/" in clean_model:
             target_app, target_func = clean_model.split("/", 1)
-            return complete(target_app, target_func, messages, timeout_seconds=effective_timeout, request_id=req_id,
-                            response_format=response_format)
+            if (target_app, target_func) in ROUTES or clean_model not in MODELS:
+                return complete(
+                    target_app,
+                    target_func,
+                    messages,
+                    timeout_seconds=effective_timeout,
+                    request_id=req_id,
+                    response_format=response_format,
+                )
 
-        # 2. If app and func specified from headers and exists in ROUTES
+        # 3. If app and func specified from headers and exists in ROUTES
         if app and func and (app, func) in ROUTES:
-            return complete(app, func, messages, timeout_seconds=effective_timeout, request_id=req_id,
-                            response_format=response_format)
+            return complete(
+                app,
+                func,
+                messages,
+                timeout_seconds=effective_timeout,
+                request_id=req_id,
+                response_format=response_format,
+            )
 
-        # 3. Model is a known catalog model in MODELS
+        # 4. Model is a known catalog model in MODELS (including slashed IDs like qwen/qwen3-coder-next)
         if clean_model in MODELS:
             return _complete_model_direct(
                 clean_model,

@@ -1,0 +1,81 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-255",
+  "summary": "Route subllm/auto and slashed catalog models cleanly in proxy (#265)",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-255/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/proxy.py",
+    "tests/test_proxy.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "314bd0beee6c39a54ee7fb845734e334d5ee319e",
+    "targetBranch": "main",
+    "outcome": "Route subllm/auto and slashed MODELS entries cleanly in src/subllm/proxy.py while preserving fail-closed UnknownRouteError on unknown application/function strings (part of #265).",
+    "nonGoals": [
+      "Implement Lockerless API key lookup or dynamic health-ranked provider ordering in this ticket"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Handle subllm/auto explicitly in _execute_model_or_route and allow slashed identifiers present in MODELS to bypass route_policy lookup and dispatch via _complete_model_direct.",
+      "components": [
+        {
+          "name": "subllm-proxy",
+          "paths": [
+            "src/subllm/proxy.py",
+            "tests/test_proxy.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restore the previous _execute_model_or_route dispatch."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_proxy.py tests/test_runtime_profile.py tests/test_cli_transports.py"
+        ],
+        "evidence": "Proxy routing tests for subllm/auto, slashed MODELS IDs, and unknown route rejection pass."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Governance and Wellman checks pass with 0 errors."
+      }
+    ]
+  }
+}
