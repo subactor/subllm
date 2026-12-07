@@ -146,7 +146,7 @@ def test_repository_defaults_bind_strategies_to_keys() -> None:
         "agy": "gemini-3.8-flash",
         "codex": "gpt-6-luna",
         "codex-cli": "gpt-6-sol",
-        "agy-cli": "claude-sonnet-4-6",
+        "agy-cli": "gemini-4-hydrogen-medium",
         "claude-cli": "claude-sonnet-5",
         "claude": "claude-opus-5",
         "cursor": "gpt-5.6-sol",
@@ -154,6 +154,7 @@ def test_repository_defaults_bind_strategies_to_keys() -> None:
         "ollama": "qwen3-coder:30b",
         "openrouter": "glm-5.3-flash",
     }
+    assert policy.custom_providers["minis"].api_base == "http://127.0.0.1:21434/v1"
     assert policy.providers["zai"].priority == 0
     assert policy.providers["cursor"].priority == 20
     assert policy.providers["openrouter"].priority == 30

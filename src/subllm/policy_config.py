@@ -94,7 +94,7 @@ _DEFAULTS = MappingProxyType(
         "codex-cli": ProviderPolicyConfig(enabled=True, priority=16, default_model="gpt-5.6-sol"),
         # CLI-authenticated executors spend a subscription, so they stay off until the operator opts in.
         "cursor-cli": ProviderPolicyConfig(enabled=False, priority=21, default_model="cursor-auto"),
-        "agy-cli": ProviderPolicyConfig(enabled=False, priority=12, default_model="claude-sonnet-4-6"),
+        "agy-cli": ProviderPolicyConfig(enabled=False, priority=12, default_model="gemini-4-hydrogen-medium"),
         "claude-cli": ProviderPolicyConfig(enabled=False, priority=17, default_model="claude-sonnet-5"),
         "codex": ProviderPolicyConfig(enabled=True, priority=15, default_model="gpt-5.6-sol"),
         "claude": ProviderPolicyConfig(enabled=True, priority=18, default_model="claude-opus-5"),

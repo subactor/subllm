@@ -247,6 +247,18 @@ _BASE_MODELS = MappingProxyType(
                 ),
             ),
         ),
+        "gemini-4-hydrogen-medium": ModelSpec(
+            id="gemini-4-hydrogen-medium",
+            providers=_provider_models(
+                **{"agy-cli": ProviderModelSpec(litellm_model="", wire_model="gemini-4-hydrogen-medium")},
+            ),
+        ),
+        "gemini-4-neon-high": ModelSpec(
+            id="gemini-4-neon-high",
+            providers=_provider_models(
+                **{"agy-cli": ProviderModelSpec(litellm_model="", wire_model="gemini-4-neon-high")},
+            ),
+        ),
         "claude-opus-5": ModelSpec(
             id="claude-opus-5",
             providers=_provider_models(
@@ -809,7 +821,7 @@ _DEFAULT = (
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
     RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
-    RouteCandidate(provider="agy-cli", model="claude-sonnet-4-6"),
+    RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash", priority_offset=2),
     RouteCandidate(provider="openrouter"),
@@ -836,7 +848,7 @@ _REPAIR = (
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
     RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
-    RouteCandidate(provider="agy-cli", model="claude-sonnet-4-6"),
+    RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash", priority_offset=2),
     RouteCandidate(provider="openrouter", model="glm-5.3"),
@@ -854,7 +866,7 @@ _VALIDATOR = (
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
     RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
-    RouteCandidate(provider="agy-cli", model="claude-sonnet-4-6"),
+    RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash"),
 )
@@ -886,7 +898,7 @@ _CODING = (
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
     RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
-    RouteCandidate(provider="agy-cli", model="claude-sonnet-4-6"),
+    RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash", priority_offset=2),
     RouteCandidate(provider="openrouter", model="glm-5.3"),
