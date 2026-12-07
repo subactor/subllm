@@ -358,3 +358,57 @@ def test_decision_receipt_is_bound_to_one_http_exchange(gateway_servers):
     with pytest.raises(GatewayError, match="invalid JSON") as invalid:
         client.infer_decision_with_receipt(packet, request_id=request_id)
     assert (invalid.value.status, invalid.value.receipt_id) == (200, "cd" * 16)
+
+
+@pytest.mark.parametrize("transport", ["agy-cli", "claude-cli", "cursor-cli", "codex-cli"])
+def test_cli_transports_accept_standard_openai_sampling_parameters_without_aborting(transport):
+    from subllm.runtime_profile import apply_request_parameters, request_parameter_scope
+    from subllm.types import ResolvedRoute
+
+    route = ResolvedRoute(
+        application="heyasa",
+        application_name="HeyAsa",
+        application_url="",
+        function="system-one",
+        provider=transport,
+        model="test-model",
+        priority=10,
+        api_base="",
+        api_key_env="",
+        litellm_model="",
+        wire_model="test-model",
+        extra_headers={},
+        transport=transport,
+        api_key="",
+        model_parameters={"existing": "keep"},
+    )
+    with request_parameter_scope({"temperature": 0.2, "top_p": 0.9, "max_tokens": 128}):
+        selected = apply_request_parameters(route)
+    assert selected is route
+    assert selected.model_parameters == {"existing": "keep"}
+
+
+def test_unknown_non_cli_transport_still_rejects_sampling_parameters():
+    from subllm.errors import CompletionError
+    from subllm.runtime_profile import apply_request_parameters, request_parameter_scope
+    from subllm.types import ResolvedRoute
+
+    route = ResolvedRoute(
+        application="test",
+        application_name="test",
+        application_url="",
+        function="chat",
+        provider="custom-unsupported",
+        model="test-model",
+        priority=10,
+        api_base="",
+        api_key_env="",
+        litellm_model="",
+        wire_model="test-model",
+        extra_headers={},
+        transport="custom-unsupported",
+        api_key="",
+    )
+    with pytest.raises(CompletionError) as failure, request_parameter_scope({"max_tokens": 64}):
+        apply_request_parameters(route)
+    assert failure.value.diagnostic_code == "SUBLLM-PARAMETERS-UNSUPPORTED"

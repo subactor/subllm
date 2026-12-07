@@ -602,12 +602,28 @@ def ollama_parameter_scope(options):
         yield
 
 
+_OPENAI_SAMPLING_PARAMETERS = frozenset(
+    {"temperature", "top_p", "max_tokens", "seed", "presence_penalty", "frequency_penalty", "stop"}
+)
+
+
 def apply_request_parameters(route):
     values = _REQUEST_PARAMETERS.get()
     if not values:
         return route
+    from .cli_common import CLI_EXECUTABLES
+
+    if route.transport in CLI_EXECUTABLES:
+        if set(values) - _OPENAI_SAMPLING_PARAMETERS:
+            from .errors import CompletionError
+
+            raise CompletionError(
+                "Selected transport does not support the requested model parameters",
+                diagnostic_code="SUBLLM-PARAMETERS-UNSUPPORTED",
+            )
+        return route
     supported = (
-        {"temperature", "top_p", "max_tokens", "seed", "presence_penalty", "frequency_penalty", "stop"}
+        _OPENAI_SAMPLING_PARAMETERS
         if route.transport == "openai-compatible"
         else {"temperature", "top_p", "max_tokens"}
         if route.transport in {"anthropic", "gemini-sdk"}
