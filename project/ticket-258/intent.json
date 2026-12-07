@@ -1,0 +1,83 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-258",
+  "summary": "Fix ruff checks on test_credential_env and preserve local OLLAMA_API_KEY in lockerless mode",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-258/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/credential_env.py",
+    "tests/test_credential_env.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "37a2dae9506b40132209366ee7db07c93375ebd4",
+    "targetBranch": "main",
+    "outcome": "Resolve ruff SIM300/E501 CI failures in tests/test_credential_env.py and preserve local OLLAMA_API_KEY during lockerless credential overlay in src/subllm/credential_env.py.",
+    "nonGoals": [
+      "Alter existing shared file credential stripping semantics",
+      "Bypass GOV-SECRET-001 or ruff lint checks"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Parameterize _overlay_authoritative_credentials with managed_names so lockerless mode manages only _LOCKERLESS_MANAGED_CREDENTIAL_NAMES while preserving local OLLAMA_API_KEY.",
+      "components": [
+        {
+          "name": "subllm-credential-env",
+          "paths": [
+            "src/subllm/credential_env.py",
+            "tests/test_credential_env.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restore full credential_names stripping."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "ruff check --no-respect-gitignore src tests integration",
+          "pytest tests/test_credential_env.py tests/test_client.py tests/test_health.py tests/test_proxy.py tests/test_runtime_profile.py"
+        ],
+        "evidence": "All ruff checks and targeted pytest suites pass without errors."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Governance and Wellman checks pass with 0 errors."
+      }
+    ]
+  }
+}
