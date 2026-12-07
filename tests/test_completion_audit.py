@@ -210,15 +210,27 @@ def test_nested_completions_restore_the_outer_audit_context(captured, monkeypatc
 
 
 def test_concurrent_requests_never_cross_references(captured, monkeypatch):
-    barrier = threading.Barrier(4, timeout=10)
+    wave_barrier: threading.Barrier | None = None
 
     def invoke(route, messages, **kwargs):
-        barrier.wait()
-        return captured.invoke(route, messages, **kwargs)
+        assert wave_barrier is not None
+        try:
+            wave_barrier.wait()
+            return captured.invoke(route, messages, **kwargs)
+        except threading.BrokenBarrierError:
+            raise
+        except Exception:
+            wave_barrier.abort()
+            raise
 
     monkeypatch.setattr(client_routes, "_invoke_route", invoke)
+    results = []
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(call, [f"parallel-{index}" for index in range(8)]))
+        for start in (0, 4):
+            wave_barrier = threading.Barrier(4, timeout=30)
+            results.extend(
+                pool.map(call, [f"parallel-{index}" for index in range(start, start + 4)])
+            )
     assert len(captured.calls) == 8
     assert len({result.audit.attempts[0].archive.id for result in results}) == 8
     assert len({result.audit.attempts[0].journal.id for result in results}) == 8
