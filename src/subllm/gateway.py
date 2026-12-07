@@ -12,6 +12,7 @@ import os
 import re
 import time
 import tomllib
+from collections.abc import Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
@@ -25,6 +26,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 
 from . import adaptive
+from .cli_parser import _resolve_version
 from .client_routes import complete
 from .errors import SubLLMError
 from .gateway_bus import GatewayPolicyBus
@@ -617,10 +619,14 @@ def create_app(config, store=None, *, cost_observer=None):
     return GatewayGuard(app, config)
 
 
-def main():
-    import uvicorn
-
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="subllm-gateway", description=__doc__)
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {_resolve_version()}",
+    )
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8789)
@@ -628,7 +634,7 @@ def main():
     parser.add_argument("--export-to", type=Path)
     parser.add_argument("--ssl-certfile")
     parser.add_argument("--ssl-keyfile")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.host not in {"127.0.0.1", "::1", "localhost"} and not (args.ssl_certfile and args.ssl_keyfile):
         parser.error("LAN bind requires TLS certificate and key")
     config = tomllib.loads(args.config.read_text())
@@ -641,6 +647,8 @@ def main():
         )
         store.export_day(args.export_day, args.export_to)
         return
+    import uvicorn
+
     uvicorn.run(
         create_app(config),
         host=args.host,

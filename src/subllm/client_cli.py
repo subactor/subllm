@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from typing import Any
 
+from .cli_parser import _resolve_version
 from .client_routes import complete
 from .errors import CompletionError
 
@@ -60,6 +61,12 @@ def completion_main(argv: Sequence[str] | None = None) -> int:
     field is sent to the provider.
     """
     parser = argparse.ArgumentParser(prog="subllm-complete")
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {_resolve_version()}",
+    )
     parser.add_argument("application")
     parser.add_argument("function")
     parser.add_argument("--timeout", type=_completion_timeout, default=30.0)

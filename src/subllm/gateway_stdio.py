@@ -9,6 +9,7 @@ import logging
 import os
 import ssl
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -16,6 +17,8 @@ import anyio
 import httpx
 from mcp.client.streamable_http import streamablehttp_client
 from mcp.server.stdio import stdio_server
+
+from .cli_parser import _resolve_version
 
 
 class _StdinLines:
@@ -105,12 +108,18 @@ async def bridge(url, token_file, ca_file=None):
         group.start_soon(pump, remote_read, local_write, group)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="subllm-mcp-proxy", description=__doc__)
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {_resolve_version()}",
+    )
     parser.add_argument("--url", required=True)
     parser.add_argument("--token-file", required=True, type=Path)
     parser.add_argument("--ca-file", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     # The SDK may log validation exceptions containing a private response body.
     # This CLI boundary emits only closed categories, including nested failures.
     logging.getLogger("mcp.client.streamable_http").setLevel(logging.CRITICAL)

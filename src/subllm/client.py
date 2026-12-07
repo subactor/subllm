@@ -1,3 +1,5 @@
+"""Public SubLLM client re-exports, including -V/--version CLI entrypoints."""
+
 from __future__ import annotations
 
 from .audit import ArchiveReference, AuditAttempt, CompletionAudit, JournalReference
