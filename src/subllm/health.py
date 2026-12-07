@@ -234,7 +234,18 @@ def order_with_last_resort(
             for provider, state in _HEALTH.items()
             if state.reason in UNCREDITED_REASONS
         }
-    return tuple(route for route in routes if route.provider not in refused)
+        failures = {
+            provider: state.consecutive_failures
+            for provider, state in _HEALTH.items()
+        }
+    probed = [route for route in routes if route.provider not in refused]
+    return tuple(
+        route
+        for _idx, route in sorted(
+            enumerate(probed),
+            key=lambda pair: (failures.get(pair[1].provider, 0), pair[0]),
+        )
+    )
 
 
 def record_failure(
@@ -258,7 +269,10 @@ def record_failure(
             if is_uncredited:
                 entry.cooldown_until = observed_at + policy.uncredited_cooldown_seconds
             elif entry.consecutive_failures >= policy.failure_threshold:
-                entry.cooldown_until = observed_at + policy.cooldown_seconds
+                backoff_steps = min(10, entry.consecutive_failures - policy.failure_threshold)
+                max_cooldown = max(policy.cooldown_seconds, policy.uncredited_cooldown_seconds)
+                backoff_seconds = min(max_cooldown, policy.cooldown_seconds * (2 ** backoff_steps))
+                entry.cooldown_until = observed_at + backoff_seconds
 
         _replace_memory(_with_persisted_state(update, environ=environ))
 

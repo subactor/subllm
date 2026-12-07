@@ -30,7 +30,7 @@ def _routes():
         "semantic",
         environ={
             "ZAI_API_KEY": "id.secret",
-            "OPENROUTER_API_KEY": "sk-or-v1-testkey",
+            "OPENROUTER_API_KEY": "test-openrouter-key",
         },
     )
 
@@ -289,3 +289,44 @@ def test_last_resort_never_probes_credit_or_credential_refusals() -> None:
 
     record_failure("zai", reason="http_401", latency_seconds=0.5, policy=_POLICY, now=102.0)
     assert order_with_last_resort(routes, now=103.0) == ()
+
+
+def test_repeated_transient_failures_apply_capped_exponential_cooldown_backoff() -> None:
+    policy = ExecutionPolicyConfig(
+        failover_enabled=True,
+        attempt_timeout_seconds=12.0,
+        slow_response_seconds=10.0,
+        cooldown_seconds=60.0,
+        failure_threshold=1,
+        max_attempts=6,
+        uncredited_cooldown_seconds=240.0,
+    )
+    record_failure("zai", reason="http_429", latency_seconds=0.5, policy=policy, now=100.0)
+    assert round(provider_health(now=100.0)[0].cooldown_remaining_seconds) == 60
+
+    record_failure("zai", reason="http_429", latency_seconds=0.5, policy=policy, now=160.0)
+    assert round(provider_health(now=160.0)[0].cooldown_remaining_seconds) == 120
+
+    record_failure("zai", reason="http_429", latency_seconds=0.5, policy=policy, now=280.0)
+    assert round(provider_health(now=280.0)[0].cooldown_remaining_seconds) == 240
+
+    # Must stay capped at uncredited_cooldown_seconds even after many failures
+    record_failure("zai", reason="http_429", latency_seconds=0.5, policy=policy, now=520.0)
+    assert round(provider_health(now=520.0)[0].cooldown_remaining_seconds) == 240
+
+    record_success("zai", latency_seconds=0.2, policy=policy, now=521.0)
+    receipt = provider_health(now=521.0)[0]
+    assert receipt.status == "healthy"
+    assert receipt.consecutive_failures == 0
+    assert receipt.cooldown_remaining_seconds == 0.0
+
+
+def test_last_resort_prefers_fewer_consecutive_failures_over_thrashing_providers() -> None:
+    routes = _routes()
+    # First provider in policy order ("zai") fails repeatedly; second ("openrouter") fails once.
+    for offset in range(4):
+        record_failure("zai", reason="http_429", latency_seconds=0.5, policy=_POLICY, now=100.0 + offset)
+    record_failure("openrouter", reason="timeout", latency_seconds=12.0, policy=_POLICY, now=105.0)
+
+    probed = order_with_last_resort(routes, now=106.0)
+    assert [route.provider for route in probed] == ["openrouter", "zai", "zai"]

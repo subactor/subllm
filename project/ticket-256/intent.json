@@ -1,0 +1,81 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-256",
+  "summary": "Add exponential cooldown backoff on repeated provider failures (#265)",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-256/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/health.py",
+    "tests/test_health.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "bc57508a87f753b530b42def556ab9d26f41b548",
+    "targetBranch": "main",
+    "outcome": "Apply capped exponential backoff in record_failure and order transient last-resort probes by consecutive failure count in src/subllm/health.py (part of #265).",
+    "nonGoals": [
+      "Change UNCREDITED_REASONS exclusions or health file JSON schema"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Keep subllm.provider-health/v1 schema unchanged and derive backoff duration and tie-stable last-resort ordering solely from existing consecutive_failures telemetry.",
+      "components": [
+        {
+          "name": "subllm-health",
+          "paths": [
+            "src/subllm/health.py",
+            "tests/test_health.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restore fixed cooldown_seconds behavior."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_health.py tests/test_proxy.py tests/test_runtime_profile.py"
+        ],
+        "evidence": "Health backoff, last-resort ordering, proxy, and runtime profile suites pass."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Governance and Wellman checks pass with 0 errors."
+      }
+    ]
+  }
+}
