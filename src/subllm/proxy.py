@@ -53,11 +53,25 @@ from .proxy_decide import _model_family as _model_family
 from .proxy_decide import _normalize_ollama_d1_response as _normalize_ollama_d1_response
 from .proxy_decide import _normalize_question_options as _normalize_question_options
 from .proxy_decide import _normalize_system_one_probabilities as _normalize_system_one_probabilities
-from .proxy_forward import FORWARD_USAGE_PATHS as FORWARD_USAGE_PATHS
-from .proxy_forward import UPSTREAM_FORWARD_TIMEOUT_BOUNDS as UPSTREAM_FORWARD_TIMEOUT_BOUNDS
-from .proxy_forward import UPSTREAM_FORWARD_TIMEOUT_DEFAULT as UPSTREAM_FORWARD_TIMEOUT_DEFAULT
-from .proxy_forward import forward_usage_counts as forward_usage_counts
-from .proxy_forward import upstream_forward_timeout as upstream_forward_timeout
+from .proxy_forward import (
+    FORWARD_USAGE_PATHS as FORWARD_USAGE_PATHS,
+)
+from .proxy_forward import (
+    UPSTREAM_FORWARD_TIMEOUT_BOUNDS as UPSTREAM_FORWARD_TIMEOUT_BOUNDS,
+)
+from .proxy_forward import (
+    UPSTREAM_FORWARD_TIMEOUT_DEFAULT as UPSTREAM_FORWARD_TIMEOUT_DEFAULT,
+)
+from .proxy_forward import (
+    ForwardJSONError,
+    parse_strict_json_object,
+)
+from .proxy_forward import (
+    forward_usage_counts as forward_usage_counts,
+)
+from .proxy_forward import (
+    upstream_forward_timeout as upstream_forward_timeout,
+)
 from .proxy_security import PROXY_ALLOWED_ORIGINS_ENV as PROXY_ALLOWED_ORIGINS_ENV
 from .proxy_security import PROXY_BEARER_ENV as PROXY_BEARER_ENV
 from .proxy_security import ProxyUnauthorizedError as ProxyUnauthorizedError
@@ -1041,11 +1055,11 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         payload = self._read_json()
         if payload is None:
             return
-        if path in {"/v1/speech/transcribe", "/v1/speech/synthesize"}:
-            self._handle_speech(path, payload)
-            return
         if not isinstance(payload, Mapping):
             self._error(400, "INVALID_REQUEST", "JSON object payload is required")
+            return
+        if path in {"/v1/speech/transcribe", "/v1/speech/synthesize"}:
+            self._handle_speech(path, payload)
             return
         for paths, handler, gated in self._POST_ROUTES:
             if path in paths:
@@ -1599,7 +1613,9 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").split(":", 1)[0].strip().lower()
         return host in ALLOWED_HOSTS
 
-    def _read_json(self) -> Any | None:
+    _MAX_POST_JSON_BYTES = 10_000_000
+
+    def _read_json(self) -> dict[str, Any] | None:
         length = self.headers.get("Content-Length")
         if length is None:
             self._error(400, "PROXY-001", "content length is required")
@@ -1609,13 +1625,25 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._error(400, "PROXY-001", "content length is invalid")
             return None
-        if size < 2 or size > 10_000_000:
+        if size < 2 or size > self._MAX_POST_JSON_BYTES:
             self._error(400, "PROXY-001", "request body size is outside bounds")
             return None
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            self._error(400, "PROXY-001", "request body is incomplete")
+            return None
         try:
-            return json.loads(self.rfile.read(size).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self._error(400, "PROXY-001", "request body is not JSON")
+            return parse_strict_json_object(raw, max_bytes=self._MAX_POST_JSON_BYTES)
+        except ForwardJSONError as exc:
+            message = str(exc)
+            if message == "JSON request root must be an object":
+                self._error(400, "INVALID_REQUEST", "JSON object payload is required")
+            elif message.startswith("duplicate JSON property"):
+                self._error(400, "INVALID_REQUEST", "duplicate JSON property is forbidden")
+            elif message.startswith("nonfinite JSON constant"):
+                self._error(400, "INVALID_REQUEST", "nonfinite JSON constant is forbidden")
+            else:
+                self._error(400, "PROXY-001", "request body is not JSON")
             return None
 
     def _json(self, status: int, payload: Any, extra_headers: Mapping[str, str] | None = None) -> None:
