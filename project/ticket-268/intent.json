@@ -1,0 +1,96 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-268",
+  "summary": "Add --version introspection to remaining subllm CLI entrypoints",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-268/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/client.py",
+    "src/subllm/client_cli.py",
+    "src/subllm/client_code_edit.py",
+    "src/subllm/gateway.py",
+    "src/subllm/gateway_stdio.py",
+    "src/subllm/proxy.py",
+    "tests/test_cli_version.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "d58b28b03ed8381e4dd00a06e20f6bac8da3806e",
+    "targetBranch": "main",
+    "outcome": "Expose -V and --version introspection across subllm-code-edit, subllm-complete, subllm-gateway, subllm-mcp-proxy, and subllm-proxy so all remaining script entrypoints exit 0 cleanly and satisfy wellman PYTHON-DIST-002 (Fixes #281).",
+    "nonGoals": [
+      "Modify pyproject.toml or runtime dependencies",
+      "Break direct Python calls to serve_proxy(host=..., port=..., ollama_upstream=...)"
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 35,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 7,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Reuse subllm.cli_parser._resolve_version() to attach -V/--version to the argparse parsers in client_code_edit.py, client_cli.py, gateway.py, gateway_stdio.py, and proxy.py (when serve_proxy is called as a CLI entrypoint without explicit arguments), and document the re-exported version-aware entrypoints in client.py.",
+      "components": [
+        {
+          "name": "subllm-cli",
+          "paths": [
+            "src/subllm/client.py",
+            "src/subllm/client_cli.py",
+            "src/subllm/client_code_edit.py",
+            "src/subllm/gateway.py",
+            "src/subllm/gateway_stdio.py",
+            "src/subllm/proxy.py",
+            "tests/test_cli_version.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Add -V/--version introspection to subllm-code-edit, subllm-complete, subllm-gateway, subllm-mcp-proxy, and subllm-proxy"
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit modifying client.py, client_cli.py, client_code_edit.py, gateway.py, gateway_stdio.py, proxy.py, and tests/test_cli_version.py."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          ".venv/bin/python -m pytest -v tests/test_cli_version.py",
+          ".venv/bin/python -m pytest -q tests/test_cli.py tests/test_client.py tests/test_gateway.py tests/test_gateway_stdio.py tests/test_proxy.py"
+        ],
+        "evidence": "Unit tests verify --version, -V, exit code 0, and backwards compatibility across all five remaining entrypoints."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          ".venv/bin/ruff check --no-respect-gitignore src/subllm/client.py src/subllm/client_cli.py src/subllm/client_code_edit.py src/subllm/gateway.py src/subllm/gateway_stdio.py src/subllm/proxy.py tests/test_cli_version.py",
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Lint, governance, and wellman PYTHON-DIST-002 checks pass cleanly with zero PYTHON-DIST-002 warnings."
+      }
+    ]
+  }
+}

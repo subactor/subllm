@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import datetime
 import json
 import math
@@ -25,6 +26,7 @@ from urllib.request import Request, urlopen
 
 from . import adaptive
 from .cli_common import CLI_EXECUTABLES
+from .cli_parser import _resolve_version
 from .client_routes import _complete_route, complete
 from .client_types import CompletionResponse, _RetryableAttemptError
 from .credential_env import credential_is_valid, merged_environment
@@ -1659,10 +1661,34 @@ def make_proxy_server(
 
 
 def serve_proxy(
-    host: str = "127.0.0.1",
-    port: int = DEFAULT_PROXY_PORT,
-    ollama_upstream: str = DEFAULT_OLLAMA_UPSTREAM,
+    host: str | None = None,
+    port: int | None = None,
+    ollama_upstream: str | None = None,
+    *,
+    argv: Sequence[str] | None = None,
 ) -> None:
+    if host is None and port is None and ollama_upstream is None:
+        parser = argparse.ArgumentParser(
+            prog="subllm-proxy",
+            description="Serve the Ollama and OpenAI-compatible SubLLM proxy server.",
+        )
+        parser.add_argument(
+            "-V",
+            "--version",
+            action="version",
+            version=f"%(prog)s {_resolve_version()}",
+        )
+        parser.add_argument("--host", default="127.0.0.1")
+        parser.add_argument("--port", type=int, default=DEFAULT_PROXY_PORT)
+        parser.add_argument("--ollama-upstream", default=DEFAULT_OLLAMA_UPSTREAM)
+        args = parser.parse_args(argv)
+        host = args.host
+        port = args.port
+        ollama_upstream = args.ollama_upstream
+    else:
+        host = "127.0.0.1" if host is None else host
+        port = DEFAULT_PROXY_PORT if port is None else port
+        ollama_upstream = DEFAULT_OLLAMA_UPSTREAM if ollama_upstream is None else ollama_upstream
     server = make_proxy_server(host, port, ollama_upstream)
     try:
         server.serve_forever()

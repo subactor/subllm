@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from .cli_parser import _resolve_version
 from .client_routes import complete
 from .client_types import CodeEditResponse
 from .errors import CompletionError
@@ -59,6 +60,12 @@ def execute_code_edit(
 def code_edit_main(argv: Sequence[str] | None = None) -> int:
     """Dedicated, closed CLI adapter for governed coding-agent execution."""
     parser = argparse.ArgumentParser(prog="subllm-code-edit")
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {_resolve_version()}",
+    )
     parser.add_argument("application")
     parser.add_argument("function")
     parser.add_argument("--worktree", type=Path, required=True)
