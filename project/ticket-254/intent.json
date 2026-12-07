@@ -1,0 +1,81 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-254",
+  "summary": "Accept standard OpenAI sampling parameters on CLI transports without aborting failover",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-254/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/runtime_profile.py",
+    "tests/test_runtime_profile.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "4fb07d5bbc9f7c5a78b5600cccd20e8dccde7fad",
+    "targetBranch": "main",
+    "outcome": "Allow standard OpenAI sampling parameters in apply_request_parameters for CLI_EXECUTABLES transports so OpenAI clients can use CLI failover routes without HTTP 400 SUBLLM-PARAMETERS-UNSUPPORTED.",
+    "nonGoals": [
+      "Alter HTTP transport parameter whitelists or CLI binary flags"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Share _OPENAI_SAMPLING_PARAMETERS between openai-compatible and CLI_EXECUTABLES checks in apply_request_parameters, returning CLI routes unchanged when only standard OpenAI controls are scoped.",
+      "components": [
+        {
+          "name": "subllm-runtime-profile",
+          "paths": [
+            "src/subllm/runtime_profile.py",
+            "tests/test_runtime_profile.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restore the previous apply_request_parameters behavior."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_runtime_profile.py tests/test_cli_transports.py tests/test_proxy.py"
+        ],
+        "evidence": "CLI transports accept standard OpenAI sampling parameters without aborting; non-CLI unsupported transports remain fail-closed."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Governance and Wellman checks pass with 0 errors."
+      }
+    ]
+  }
+}
