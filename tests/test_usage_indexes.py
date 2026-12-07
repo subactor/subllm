@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import multiprocessing.process
+import multiprocessing.util
 import os
+import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 from pathlib import Path
 from threading import Thread
@@ -437,9 +441,23 @@ def _child_sqlite_write(directory):
         db.execute("INSERT INTO interactions VALUES('2026-01-01','child','{}')")
 
 
+def _ensure_short_mp_tempdir(base_dir: str = '/tmp', max_len: int = 60) -> str | None:
+    """Keep forkserver AF_UNIX listener paths under Linux's 107-byte socket limit."""
+    cfg = multiprocessing.process.current_process()._config
+    current = cfg.get('tempdir') or tempfile.gettempdir()
+    if len(str(current)) <= max_len or not Path(base_dir).is_dir():
+        return None
+    short_dir = tempfile.mkdtemp(prefix='subllm-mp-', dir=base_dir)
+    multiprocessing.util.Finalize(None, shutil.rmtree, args=(short_dir, True), exitpriority=-100)
+    cfg['tempdir'] = short_dir
+    return short_dir
+
+
 @pytest.mark.parametrize('start_method', multiprocessing.get_all_start_methods())
 def test_sqlite_child_does_not_inherit_a_parent_thread_gate(tmp_path, start_method):
     from subllm import interaction_store
+    if start_method == 'forkserver':
+        _ensure_short_mp_tempdir()
     directory = tmp_path / 'private'
     directory.mkdir(mode=0o700)
     path = directory / '2026-01-01.sqlite3'
@@ -452,6 +470,16 @@ def test_sqlite_child_does_not_inherit_a_parent_thread_gate(tmp_path, start_meth
             child.terminate()
             child.join(3)
         assert child.exitcode == 0
+
+
+def test_ensure_short_mp_tempdir_replaces_long_tempdir(monkeypatch, tmp_path):
+    cfg = multiprocessing.process.current_process()._config
+    monkeypatch.setitem(cfg, 'tempdir', '/tmp')
+    assert _ensure_short_mp_tempdir(base_dir=str(tmp_path), max_len=60) is None
+    long_dir = '/tmp/' + ('x' * 90)
+    monkeypatch.setitem(cfg, 'tempdir', long_dir)
+    created = _ensure_short_mp_tempdir(base_dir=str(tmp_path), max_len=60)
+    assert created is not None and cfg['tempdir'] == created and Path(created).is_dir()
 
 
 @pytest.mark.parametrize('change', ['oid', 'healthy', 'owner', 'constraint', 'leaf', 'definition', 'artifact'])

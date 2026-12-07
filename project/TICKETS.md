@@ -228,6 +228,7 @@ Tickets for this system live here. Do not open wellmanifest tickets for SubLLM w
 | **ticket-250** | [`README.md`](./ticket-250/README.md) | - | - | - | - | - |
 | **ticket-251** | [`README.md`](./ticket-251/README.md) | - | - | - | - | - |
 | **ticket-252** | [`README.md`](./ticket-252/README.md) | - | - | - | - | - |
+| **ticket-253** | [`README.md`](./ticket-253/README.md) | - | - | - | - | - |
 | **ticket-254** | [`README.md`](./ticket-254/README.md) | - | - | - | - | - |
 <!-- AUTO:TICKET_INDEX:END -->
 
