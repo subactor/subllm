@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 from .cli_env import _run_env
@@ -36,8 +37,14 @@ def dispatch(bus: PolicyBus, args: argparse.Namespace) -> int:
     return _run_resolve(bus, args)
 
 
+_VERSION_FLAGS = ("-V", "--version")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    if any(flag in argv_list for flag in _VERSION_FLAGS):
+        _parser().parse_args(argv_list)
+    args = _parser().parse_args(argv_list)
     bus = PolicyBus()
     try:
         return dispatch(bus, args)

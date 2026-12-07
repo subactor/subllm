@@ -1,11 +1,42 @@
 from __future__ import annotations
 
 import argparse
+import tomllib
+from importlib import metadata
 from pathlib import Path
+
+_PACKAGE_NAME = "subactor-subllm"
+
+
+def _resolve_version() -> str:
+    """Return the installed package version with a local source fallback."""
+    try:
+        return metadata.version(_PACKAGE_NAME)
+    except metadata.PackageNotFoundError:
+        pass
+    root = Path(__file__).resolve().parents[2]
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        version = data.get("project", {}).get("version")
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    version_file = root / "VERSION"
+    if version_file.is_file():
+        version = version_file.read_text(encoding="utf-8").strip()
+        if version:
+            return version
+    return "0.0.0"
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="subllm", description="Inspect the central Subactor LLM policy.")
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {_resolve_version()}",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("check", help="validate the effective policy")
     subparsers.add_parser("list", help="list application/function routes")

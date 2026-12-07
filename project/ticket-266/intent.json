@@ -1,0 +1,87 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-266",
+  "summary": "Add version introspection flag to subllm CLI",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P2",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-266/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/cli.py",
+    "src/subllm/cli_parser.py",
+    "tests/test_cli_version.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "5d96ecedd8e562458c8228ee2194bb3cdd532924",
+    "targetBranch": "main",
+    "outcome": "Expose -V and --version introspection on the subllm root CLI parser so version introspection exits 0 without initializing PolicyBus and satisfies wellman PYTHON-DIST-002 (Fixes #274).",
+    "nonGoals": [
+      "Modify subcommand arguments, dispatch behavior, or runtime dependencies",
+      "Modify pyproject.toml or VERSION"
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 20,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 3,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Resolve the subactor-subllm package version via importlib.metadata with pyproject.toml/VERSION fallback and register -V/--version on the root parser in src/subllm/cli_parser.py, handling version flags before PolicyBus in src/subllm/cli.py.",
+      "components": [
+        {
+          "name": "subllm-cli",
+          "paths": [
+            "src/subllm/cli.py",
+            "src/subllm/cli_parser.py",
+            "tests/test_cli_version.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Add -V and --version introspection flags to the subllm root CLI parser"
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit modifying src/subllm/cli.py, src/subllm/cli_parser.py, and tests/test_cli_version.py."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python3 -m pytest -q tests/test_cli_version.py"
+        ],
+        "evidence": "Unit tests verify --version, -V, fallback resolution, subprocess exit code 0, and unchanged subcommands."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "ruff check --no-respect-gitignore src/subllm/cli.py src/subllm/cli_parser.py tests/test_cli_version.py",
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Lint, governance, and wellman PYTHON-DIST-002 checks pass cleanly."
+      }
+    ]
+  }
+}
