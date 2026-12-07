@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sqlite3
+import stat
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib import request as urllib_request
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -33,14 +37,43 @@ class Response:
         return self.body
 
 
+def _has_unsafe_procache_ancestor(path: Path) -> bool:
+    current = path.resolve()
+    for ancestor in (current, *current.parents):
+        try:
+            mode = ancestor.stat().st_mode
+        except OSError:
+            return True
+        if (mode & 0o022) and not (mode & stat.S_ISVTX):
+            return True
+    return False
+
+
+def _procache_safe_dir(tmp_path: Path) -> tuple[Path, tempfile.TemporaryDirectory[str] | None]:
+    if not _has_unsafe_procache_ancestor(tmp_path):
+        return tmp_path, None
+    for root in (Path("/tmp"), Path(tempfile.gettempdir())):
+        if root.is_dir() and not _has_unsafe_procache_ancestor(root):
+            handle = tempfile.TemporaryDirectory(prefix="subllm-procache-", dir=str(root))
+            os.chmod(handle.name, 0o700)
+            return Path(handle.name), handle
+    return tmp_path, None
+
+
 @pytest.fixture(autouse=True)
 def private_cache(tmp_path, monkeypatch):
-    monkeypatch.setenv("SUBACTOR_PROCACHE_PATH", str(tmp_path / "catalog.sqlite3"))
+    cache_dir, temp_handle = _procache_safe_dir(tmp_path)
+    cache_path = cache_dir / "catalog.sqlite3"
+    monkeypatch.setenv("SUBACTOR_PROCACHE_PATH", str(cache_path))
     monkeypatch.setenv("SUBLLM_MODEL_CATALOG_CACHE_TTL", "15")
     original_reader = proxy._catalog_reader
     original_reader.cache_clear()
-    yield tmp_path / "catalog.sqlite3"
-    original_reader.cache_clear()
+    try:
+        yield cache_path
+    finally:
+        original_reader.cache_clear()
+        if temp_handle is not None:
+            temp_handle.cleanup()
 
 
 @pytest.fixture
@@ -248,3 +281,20 @@ def test_http_catalog_freshness_headers_reach_upstream(transport, endpoint, head
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_private_cache_dir_falls_back_when_ancestor_is_group_writable(tmp_path):
+    unsafe_parent = tmp_path / "group-writable"
+    unsafe_parent.mkdir()
+    os.chmod(unsafe_parent, 0o775)
+    nested = unsafe_parent / "leaf"
+    nested.mkdir()
+    os.chmod(nested, 0o700)
+    cache_dir, temp_handle = _procache_safe_dir(nested)
+    try:
+        assert cache_dir != nested
+        assert not _has_unsafe_procache_ancestor(cache_dir)
+        assert (cache_dir.stat().st_mode & 0o077) == 0
+    finally:
+        if temp_handle is not None:
+            temp_handle.cleanup()

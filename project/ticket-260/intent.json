@@ -1,0 +1,82 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-260",
+  "summary": "Use procache-safe private cache dir in test_proxy_catalog_cache",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-260/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "tests/test_proxy_catalog_cache.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "853f978f83babdb6f177c5aebaf0de7199c78bd3",
+    "targetBranch": "main",
+    "outcome": "Keep tests/test_proxy_catalog_cache.py isolated inside a procache-safe 0o700 directory even when pytest tmp_path resides under a repo-local group-writable TMPDIR (Fixes #272).",
+    "nonGoals": [
+      "Modify any production code under src/subllm/",
+      "Relax procache ancestor permission checks"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Detect non-sticky group/other-writable ancestors on tmp_path inside tests/test_proxy_catalog_cache.py and allocate a temporary 0o700 directory under a safe sticky temp root during private_cache teardown.",
+      "components": [
+        {
+          "name": "subllm-proxy-catalog-cache-tests",
+          "paths": [
+            "tests/test_proxy_catalog_cache.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit to restore the previous private_cache fixture."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python3 -m pytest -q tests/test_proxy_catalog_cache.py",
+          "TMPDIR=.subactor/cache python3 -m pytest -q tests/test_proxy_catalog_cache.py"
+        ],
+        "evidence": "All 36 tests in tests/test_proxy_catalog_cache.py pass normally and under repo-local group-writable TMPDIR."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "ruff check --no-respect-gitignore tests/test_proxy_catalog_cache.py",
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Lint, governance, and Wellman checks pass with zero errors and no src/subllm edits."
+      }
+    ]
+  }
+}
