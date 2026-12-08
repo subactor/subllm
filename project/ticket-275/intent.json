@@ -1,0 +1,27 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-275",
+  "summary": "preserve native Ollama options on registered local models",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-275/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/runtime_profile.py",
+    "src/subllm/openai_worker.py",
+    "src/subllm/stream_worker.py",
+    "src/subllm/proxy.py",
+    "tests/test_audio_proxy.py",
+    "tests/test_ollama_native_options.py"
+  ],
+  "forbiddenPaths": ["project/ticket-*/user-*.md"],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

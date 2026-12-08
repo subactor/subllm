@@ -142,6 +142,65 @@ def _error(outcome: str, *, provider_level: bool, retryable: bool, message: str 
     return result
 
 
+_OLLAMA_NATIVE_PROVIDERS = frozenset({"ollama", "minis"})
+_OLLAMA_NATIVE_OPTION_ALIASES = {
+    "context_size": "num_ctx",
+    "top_k": "top_k",
+    "repeat_penalty": "repeat_penalty",
+}
+_OLLAMA_OPTION_NAMES = {
+    **_OLLAMA_NATIVE_OPTION_ALIASES,
+    "max_tokens": "num_predict",
+    "temperature": "temperature",
+    "top_p": "top_p",
+    "seed": "seed",
+    "stop": "stop",
+}
+
+
+def has_native_ollama_controls(source: Mapping[str, Any]) -> bool:
+    """Return True when an Ollama/Minis request carries native options unsupported by /v1."""
+    if source.get("provider") not in _OLLAMA_NATIVE_PROVIDERS:
+        return False
+    params = source.get("model_parameters") or {}
+    return any(name in params for name in _OLLAMA_NATIVE_OPTION_ALIASES)
+
+
+def _ollama_format_from_response_format(response_format: Mapping[str, Any] | None) -> Any:
+    if not isinstance(response_format, Mapping):
+        return None
+    rf_type = response_format.get("type")
+    if rf_type == "json_object":
+        return "json"
+    if rf_type == "json_schema":
+        schema_wrap = response_format.get("json_schema")
+        if isinstance(schema_wrap, Mapping) and "schema" in schema_wrap:
+            return dict(schema_wrap["schema"])
+    return None
+
+
+def ollama_native_body(source: Mapping[str, Any], *, stream: bool = False) -> dict[str, Any]:
+    """Build a native Ollama ``/api/chat`` request body preserving ``num_ctx`` and sampling options."""
+    merged = {**dict(source["model_parameters"]), **dict(source["request_fields"])}
+    options: dict[str, Any] = {}
+    for key, value in merged.items():
+        mapped = _OLLAMA_OPTION_NAMES.get(key)
+        if mapped is not None:
+            options[mapped] = token_limit(value, legacy_string=True) if key == "max_tokens" else value
+    if "max_tokens" in source:
+        options["num_predict"] = token_limit(source["max_tokens"], legacy_string=True)
+    body: dict[str, Any] = {
+        "model": source["wire_model"],
+        "messages": source["messages"],
+        "stream": stream,
+        **({"options": options} if options else {}),
+    }
+    fmt = _ollama_format_from_response_format(source.get("response_format"))
+    if fmt is not None:
+        body["format"] = fmt
+    return body
+
+
 def request_body(source: Mapping[str, Any]) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": source["wire_model"],
@@ -163,8 +222,13 @@ def request_body(source: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def http_request(source, body):
+    api_base = str(source["api_base"]).rstrip("/")
+    if has_native_ollama_controls(source):
+        endpoint = f"{api_base[:-3] if api_base.endswith('/v1') else api_base}/api/chat"
+    else:
+        endpoint = f"{api_base}/chat/completions"
     return Request(
-        f"{str(source['api_base']).rstrip('/')}/chat/completions",
+        endpoint,
         data=json.dumps(body, ensure_ascii=True, separators=(",", ":")).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -175,8 +239,37 @@ def http_request(source, body):
     )
 
 
+def _extract_worker_completion(
+    raw: Mapping[str, Any], *, native_ollama: bool,
+) -> tuple[str | None, str, Any, str | None]:
+    if native_ollama:
+        message = raw.get("message") if isinstance(raw, Mapping) else {}
+        content = message.get("content") if isinstance(message, Mapping) else None
+        finish_reason = str(raw.get("done_reason") or ("stop" if raw.get("done") is True else ""))
+        prompt = raw.get("prompt_eval_count")
+        eval_count = raw.get("eval_count")
+        usage: dict[str, Any] = {}
+        if type(prompt) is int and prompt >= 0:
+            usage["prompt_tokens"] = prompt
+        if type(eval_count) is int and eval_count >= 0:
+            usage["completion_tokens"] = eval_count
+        if len(usage) == 2:
+            usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+        return content, finish_reason, usage, None
+    choice = raw["choices"][0]
+    message = choice.get("message") if isinstance(choice, Mapping) else {}
+    content = message.get("content") if isinstance(message, Mapping) else None
+    finish_reason = str(choice.get("finish_reason") or "") if isinstance(choice, Mapping) else ""
+    reasoning = (
+        (message.get("reasoning_content") or message.get("reasoning"))
+        if isinstance(message, Mapping) else None
+    )
+    return content, finish_reason, raw.get("usage"), reasoning
+
+
 def _execute(source: Mapping[str, Any]) -> Mapping[str, Any]:
-    body = request_body(source)
+    native_ollama = has_native_ollama_controls(source)
+    body = ollama_native_body(source) if native_ollama else request_body(source)
     def finish(result, response=None):
         if not source.get("capture_exchange"):
             return result
@@ -242,20 +335,15 @@ def _execute(source: Mapping[str, Any]) -> Mapping[str, Any]:
     raw = None
     try:
         raw = decode_response_json(payload)
-        choice = raw["choices"][0]
-        message = choice.get("message") if isinstance(choice, Mapping) else {}
-        content = message.get("content") if isinstance(message, Mapping) else None
-        finish_reason = str(choice.get("finish_reason") or "") if isinstance(choice, Mapping) else ""
-        reasoning = (
-            (message.get("reasoning_content") or message.get("reasoning"))
-            if isinstance(message, Mapping) else None
+        content, finish_reason, usage, reasoning = _extract_worker_completion(
+            raw, native_ollama=native_ollama,
         )
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         return finish(_error("invalid_response", provider_level=False, retryable=True), raw)
     if not isinstance(content, str) or not content:
         if finish_reason == "length" and isinstance(reasoning, str) and reasoning:
-            usage = raw.get("usage") if isinstance(raw.get("usage"), Mapping) else {}
-            details = usage.get("completion_tokens_details") if isinstance(usage, Mapping) else {}
+            usage_map = usage if isinstance(usage, Mapping) else {}
+            details = usage_map.get("completion_tokens_details") if isinstance(usage_map, Mapping) else {}
             reasoning_tokens = (
                 details.get("reasoning_tokens") if isinstance(details, Mapping) else None
             )
@@ -269,17 +357,16 @@ def _execute(source: Mapping[str, Any]) -> Mapping[str, Any]:
                 retryable=True,
                 message=f"Reasoning output truncated{token_info}",
             )
-            if isinstance(usage, Mapping) and usage:
-                err = {**err, "usage": dict(usage)}
+            if isinstance(usage_map, Mapping) and usage_map:
+                err = {**err, "usage": dict(usage_map)}
             return finish(err, raw)
         return finish(_error("invalid_response", provider_level=False, retryable=True), raw)
-    usage = raw.get("usage")
     return finish({
         "schema": "subllm.openai-worker-result/v1",
         "status": "SUCCESS",
         "content": content,
         "usage": dict(usage) if isinstance(usage, Mapping) else {},
-        "finish_reason": str(choice.get("finish_reason") or ""),
+        "finish_reason": finish_reason,
     }, raw)
 
 

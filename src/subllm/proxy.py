@@ -1385,7 +1385,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _completion_headers(response: CompletionResponse, duration_ms: int, ticket: str | None,
-                            *, execution_mode: str | None = None) -> dict[str, str]:
+                            *, execution_mode: str | None = None,
+                            applied_parameters: Sequence[str] | None = None) -> dict[str, str]:
         headers = {
             "X-Subactor-Provider": response.provider,
             "X-Subactor-Model": response.model,
@@ -1393,11 +1394,42 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         }
         if execution_mode:
             headers["X-Subactor-Execution-Policy"] = execution_mode
+        if applied_parameters:
+            headers["X-Subactor-Applied-Parameters"] = ",".join(sorted(applied_parameters))
         if ticket:
             headers["X-Subactor-Ticket"] = ticket
         return headers
 
+    def _run_with_ollama_options(self, payload: Mapping[str, Any], forward_path: str, handler_fn: Any) -> None:
+        from .runtime_profile import ProfileError, ollama_parameter_scope
+
+        if not self._prepare_generative_execution(payload):
+            return
+        options = payload.get("options")
+        clean_model, _ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
+        if "options" not in payload or options is None:
+            handler_fn(payload)
+            return
+        if self._fast_forward_to_ollama(clean_model, forward_path, payload):
+            return
+        if self._reject_unavailable_local_model(clean_model):
+            return
+        app, func = self._decide_attribution()
+        known_target = (
+            clean_model in MODELS
+            or clean_model == "subllm/auto"
+            or _is_explicit_route(clean_model)
+            or bool(app and func and (app, func) in ROUTES)
+        )
+        try:
+            with ollama_parameter_scope(options, allow_native_controls=known_target):
+                handler_fn(payload)
+        except ProfileError as error:
+            self._error(400, "INVALID_REQUEST", str(error))
+
     def _handle_openai_chat_completions_with_parameters(self, payload: Mapping[str, Any]) -> None:
+        from .runtime_profile import applied_request_parameters
+
         if not self._prepare_generative_execution(payload):
             return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
@@ -1441,30 +1473,15 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             }],
             "usage": _openai_usage(response.usage),
         }, extra_headers=self._completion_headers(response, duration_ms, ticket,
-                                                  execution_mode=self._effective_execution_mode))
-
+                                                  execution_mode=self._effective_execution_mode,
+                                                  applied_parameters=tuple(applied_request_parameters())))
 
     def _handle_ollama_chat(self, payload: Mapping[str, Any]) -> None:
-        from .runtime_profile import ProfileError, ollama_parameter_scope
-        if not self._prepare_generative_execution(payload):
-            return
-        options = payload.get("options", {})
-        clean_model, _ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
-        if not options:
-            return self._handle_ollama_chat_with_parameters(payload)
-        if (self._may_forward_locally(clean_model)
-                and is_upstream_ollama_alive(self.ollama_upstream)):
-            self._forward_upstream("POST", "/api/chat", payload)
-            return
-        if self._reject_unavailable_local_model(clean_model):
-            return
-        try:
-            with ollama_parameter_scope(options):
-                self._handle_ollama_chat_with_parameters(payload)
-        except ProfileError as error:
-            self._error(400, "INVALID_REQUEST", str(error))
+        self._run_with_ollama_options(payload, "/api/chat", self._handle_ollama_chat_with_parameters)
 
     def _handle_ollama_chat_with_parameters(self, payload: Mapping[str, Any]) -> None:
+        from .runtime_profile import applied_request_parameters
+
         if not self._prepare_generative_execution(payload):
             return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
@@ -1498,7 +1515,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             "message": {"role": "assistant", "content": response.content},
             **_ollama_done_fields(response, duration_ms),
         }, extra_headers=self._completion_headers(response, duration_ms, ticket,
-                                                  execution_mode=self._effective_execution_mode))
+                                                  execution_mode=self._effective_execution_mode,
+                                                  applied_parameters=tuple(applied_request_parameters())))
 
     def _stream_ollama_generate(self, response: CompletionResponse, now_iso: str, duration_ms: int,
                                 extra_headers: Mapping[str, str]) -> None:
@@ -1524,6 +1542,11 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def _handle_ollama_generate(self, payload: Mapping[str, Any]) -> None:
+        self._run_with_ollama_options(payload, "/api/generate", self._handle_ollama_generate_with_parameters)
+
+    def _handle_ollama_generate_with_parameters(self, payload: Mapping[str, Any]) -> None:
+        from .runtime_profile import applied_request_parameters
+
         if not self._prepare_generative_execution(payload):
             return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
@@ -1547,7 +1570,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         duration_ms = round((time.monotonic() - t0) * 1000)
         _write_proxy_receipt(ticket, app or "subactor-proxy", func or "chat", clean_model, response, duration_ms)
         extra_headers = self._completion_headers(response, duration_ms, ticket,
-                                                 execution_mode=self._effective_execution_mode)
+                                                 execution_mode=self._effective_execution_mode,
+                                                 applied_parameters=tuple(applied_request_parameters()))
         if stream:
             self._stream_ollama_generate(response, now_iso, duration_ms, extra_headers)
             return
@@ -1705,13 +1729,15 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 self._send_cors_headers()
                 for k, v in resp.headers.items():
                     if k.lower() not in {"transfer-encoding", "content-length", "access-control-allow-origin",
-                                         "x-subactor-execution-policy"}:
+                                         "x-subactor-execution-policy", "x-subactor-applied-parameters"}:
                         self.send_header(k, v)
                 policy_mode = (
                     getattr(self, "_effective_execution_mode", None)
                     or load_policy_config().execution.execution_mode
                 )
                 self.send_header("X-Subactor-Execution-Policy", policy_mode)
+                if isinstance(payload, Mapping) and isinstance(payload.get("options"), Mapping) and payload["options"]:
+                    self.send_header("X-Subactor-Applied-Parameters", ",".join(sorted(payload["options"])))
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)

@@ -322,8 +322,11 @@ def test_policy_chat_receives_native_sampling_controls_and_rejects_ignored_optio
     assert post(http_proxy, payload, "/api/chat")[0] == 200
     assert seen == [{"temperature": 0.3, "max_tokens": 21}]
     payload["options"]["num_ctx"] = 4096
+    assert post(http_proxy, payload, "/api/chat")[0] == 200
+    assert seen[1] == {"temperature": 0.3, "max_tokens": 21, "context_size": 4096}
+    payload["options"]["unsupported_option"] = 1
     assert post(http_proxy, payload, "/api/chat")[0] == 400
-    assert len(seen) == 1
+    assert len(seen) == 2
 
 
 def test_native_ollama_request_keeps_context_and_sampling_options(http_proxy, monkeypatch):
