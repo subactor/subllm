@@ -25,9 +25,16 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 SCHEMA = "subllm.ai-runtime/v1"
+SCHEMA_V1 = SCHEMA
+SCHEMA_V2 = "subllm.ai-runtime/v2"
+SUPPORTED_SCHEMAS = (SCHEMA_V1, SCHEMA_V2)
 PROFILE_FILENAME = "ai-runtime.json"
 ROLES = ("llm", "stt", "tts", "decision")
 AUTONOMY_ROLES = ("planner", "selector", "generator")
+SLOT_MODALITIES = ("llm", "decision", "stt", "tts")
+UNKNOWN_TOKENIZER_POLICIES = ("fail_closed", "byte_bound")
+MAX_SLOTS = 32
+_SLOT_NAME_RE = re.compile(r"^[a-z][a-z0-9._-]{0,63}$")
 ENDPOINTS = {
     "llm": "/v1/chat/completions",
     "stt": "/v1/speech/transcribe",
@@ -121,6 +128,15 @@ _INTEGER_PARAMETERS = frozenset(
 
 class ProfileError(ValueError):
     """Invalid or conflicting local operator configuration."""
+
+
+class ContextBudgetError(ProfileError):
+    """Context window or tokenizer admission failure carrying structured evidence."""
+
+    def __init__(self, message, *, admission=None, reason=None):
+        super().__init__(message)
+        self.admission = copy.deepcopy(admission) if admission is not None else None
+        self.reason = reason
 
 
 class GatewayError(RuntimeError):
@@ -224,15 +240,106 @@ def validate_parameters(role, values):
     return copy.deepcopy(values)
 
 
+def _clean_text(value, *, max_len=64, message="Invalid text value"):
+    if not isinstance(value, str) or not value.strip() or len(value) > max_len or any(ord(c) < 32 for c in value):
+        raise ProfileError(message)
+    return value.strip()
+
+
+def _validate_slot_budget(slot_name, budget):
+    if budget is None:
+        return {
+            "tokenizer": "unknown",
+            "tokenizer_revision": "unknown",
+            "template_revision": "unknown",
+            "unknown_tokenizer_policy": "fail_closed",
+        }
+    if not isinstance(budget, dict):
+        raise ProfileError(f"Invalid {slot_name} budget configuration")
+    allowed = {
+        "context_size",
+        "reserved_output_tokens",
+        "tokenizer",
+        "tokenizer_revision",
+        "template_revision",
+        "unknown_tokenizer_policy",
+    }
+    if set(budget) - allowed:
+        raise ProfileError(f"Unsupported {slot_name} budget fields")
+    result = {}
+    if "context_size" in budget and budget["context_size"] is not None:
+        ctx = budget["context_size"]
+        if type(ctx) is not int or not 128 <= ctx <= 1048576:
+            raise ProfileError(f"Invalid {slot_name} budget context_size")
+        result["context_size"] = ctx
+    if "reserved_output_tokens" in budget and budget["reserved_output_tokens"] is not None:
+        res = budget["reserved_output_tokens"]
+        if type(res) is not int or not 0 <= res <= 262144:
+            raise ProfileError(f"Invalid {slot_name} budget reserved_output_tokens")
+        result["reserved_output_tokens"] = res
+    tokenizer = _clean_text(
+        budget.get("tokenizer", "unknown"), max_len=128, message=f"Invalid {slot_name} budget tokenizer"
+    )
+    result["tokenizer"] = tokenizer
+    tok_rev = budget.get("tokenizer_revision")
+    if tok_rev is None:
+        tok_rev = "unknown" if tokenizer == "unknown" else "unspecified"
+    else:
+        tok_rev = _clean_text(tok_rev, max_len=128, message=f"Invalid {slot_name} budget tokenizer_revision")
+    result["tokenizer_revision"] = tok_rev
+    result["template_revision"] = _clean_text(
+        budget.get("template_revision", "unknown"),
+        max_len=128,
+        message=f"Invalid {slot_name} budget template_revision",
+    )
+    policy = budget.get("unknown_tokenizer_policy", "fail_closed")
+    if policy not in UNKNOWN_TOKENIZER_POLICIES:
+        raise ProfileError(f"Invalid {slot_name} unknown_tokenizer_policy")
+    result["unknown_tokenizer_policy"] = policy
+    return result
+
+
+def _validate_slot(slot_name, config):
+    if not isinstance(slot_name, str) or not _SLOT_NAME_RE.fullmatch(slot_name):
+        raise ProfileError(f"Invalid AI slot name: {slot_name!r}")
+    if not isinstance(config, dict):
+        raise ProfileError(f"Invalid {slot_name} slot configuration")
+    required = {"route", "modality", "model", "parameters"}
+    if not required.issubset(config) or set(config) - (required | {"budget"}):
+        raise ProfileError(f"Invalid {slot_name} slot fields")
+    route = config["route"]
+    if not isinstance(route, dict) or set(route) != {"application", "function"}:
+        raise ProfileError(f"Invalid {slot_name} slot route")
+    modality = config["modality"]
+    if modality not in SLOT_MODALITIES:
+        raise ProfileError(f"Invalid {slot_name} slot modality")
+    model = _clean_text(config["model"], max_len=2048, message=f"Invalid {slot_name} slot model")
+    params = validate_parameters(modality, config["parameters"])
+    return {
+        "route": {
+            "application": _clean_text(route["application"], max_len=64, message=f"Invalid {slot_name} application"),
+            "function": _clean_text(route["function"], max_len=64, message=f"Invalid {slot_name} function"),
+        },
+        "modality": modality,
+        "model": model,
+        "parameters": params,
+        "budget": _validate_slot_budget(slot_name, config.get("budget")),
+    }
+
+
 def validate_profile(value):
-    if not isinstance(value, dict) or set(value) != {"schema", "revision", "enabled", "gateway", "roles"}:
+    if not isinstance(value, dict):
         raise ProfileError("Invalid AI runtime profile fields")
-    if (
-        value["schema"] != SCHEMA
-        or type(value["revision"]) is not int
-        or value["revision"] < 0
-        or type(value["enabled"]) is not bool
-    ):
+    schema = value.get("schema")
+    if schema == SCHEMA_V1:
+        expected_keys = {"schema", "revision", "enabled", "gateway", "roles"}
+    elif schema == SCHEMA_V2:
+        expected_keys = {"schema", "policy_version", "revision", "enabled", "gateway", "roles", "slots"}
+    else:
+        raise ProfileError("Invalid AI runtime profile identity")
+    if set(value) != expected_keys:
+        raise ProfileError("Invalid AI runtime profile fields")
+    if type(value["revision"]) is not int or value["revision"] < 0 or type(value["enabled"]) is not bool:
         raise ProfileError("Invalid AI runtime profile identity")
     gateway = value["gateway"]
     if not isinstance(gateway, dict) or set(gateway) != {"url", "api_key"}:
@@ -251,14 +358,120 @@ def validate_profile(value):
     for role, config in result["roles"].items():
         if not isinstance(config, dict) or set(config) != {"model", "parameters"}:
             raise ProfileError(f"Invalid {role} configuration")
-        model = config["model"]
-        if not isinstance(model, str) or not model.strip() or len(model) > 2048 or any(ord(c) < 32 for c in model):
-            raise ProfileError(f"Invalid {role} model")
-        config["model"] = model.strip()
+        config["model"] = _clean_text(config["model"], max_len=2048, message=f"Invalid {role} model")
         config["parameters"] = validate_parameters(role, config["parameters"])
+    if schema == SCHEMA_V2:
+        result["policy_version"] = _clean_text(
+            value["policy_version"], max_len=64, message="Invalid AI profile policy_version"
+        )
+        slots = value["slots"]
+        if not isinstance(slots, dict) or not 1 <= len(slots) <= MAX_SLOTS:
+            raise ProfileError("AI runtime v2 profile must configure at least one slot")
+        result["slots"] = {slot_name: _validate_slot(slot_name, cfg) for slot_name, cfg in slots.items()}
     if len(json.dumps(result).encode()) > MAX_PROFILE_BYTES:
         raise ProfileError("AI profile exceeds the size limit")
     return result
+
+
+def migrate_profile_v1_to_v2(
+    profile,
+    *,
+    policy_version: str = "v2-migrated",
+    application: str = "heyasa",
+    unknown_tokenizer_policy: str = "byte_bound",
+):
+    """Migrate a validated v1 runtime profile into v2 named slots without losing routes or credentials."""
+    if unknown_tokenizer_policy not in UNKNOWN_TOKENIZER_POLICIES:
+        raise ProfileError(f"Unsupported unknown_tokenizer_policy: {unknown_tokenizer_policy}")
+    validated = validate_profile(profile)
+    if validated["schema"] == SCHEMA_V2:
+        return copy.deepcopy(validated)
+    slots = {}
+    for slot_name in AUTONOMY_ROLES:
+        if slot_name in validated["roles"]:
+            source = validated["roles"][slot_name]
+            raw_params = copy.deepcopy(source["parameters"])
+            if slot_name == "selector" and raw_params.get("protocol") == "decision":
+                modality = "decision"
+                params = {k: v for k, v in raw_params.items() if k in PARAMETERS["decision"]}
+                ctx = raw_params.get("context_size")
+            else:
+                modality = "llm"
+                params = raw_params
+                ctx = raw_params.get("context_size")
+            model = source["model"]
+        elif slot_name == "selector":
+            source = validated["roles"]["decision"]
+            modality = "decision"
+            params = copy.deepcopy(source["parameters"])
+            model = source["model"]
+            ctx = None
+        else:
+            source = validated["roles"]["llm"]
+            modality = "llm"
+            params = copy.deepcopy(source["parameters"])
+            model = source["model"]
+            ctx = params.get("context_size")
+        budget = {
+            "tokenizer": "unknown",
+            "tokenizer_revision": "unknown",
+            "template_revision": "unknown",
+            "unknown_tokenizer_policy": unknown_tokenizer_policy,
+            "reserved_output_tokens": params.get("max_tokens", 0) if modality == "llm" else 0,
+        }
+        if ctx is not None:
+            budget["context_size"] = ctx
+        slots[slot_name] = {
+            "route": {"application": application, "function": slot_name},
+            "modality": modality,
+            "model": model,
+            "parameters": params,
+            "budget": budget,
+        }
+    return validate_profile(
+        {
+            "schema": SCHEMA_V2,
+            "policy_version": policy_version,
+            "revision": validated["revision"],
+            "enabled": validated["enabled"],
+            "gateway": copy.deepcopy(validated["gateway"]),
+            "roles": copy.deepcopy(validated["roles"]),
+            "slots": slots,
+        }
+    )
+
+
+def slot_residency_summary(profile) -> dict[str, object]:
+    """Summarize named goal slots alongside distinct backing models for weight sharing verification."""
+    validated = validate_profile(profile)
+    slots_info = {}
+    if validated["schema"] == SCHEMA_V2:
+        for name, cfg in validated["slots"].items():
+            slots_info[name] = {
+                "model": cfg["model"],
+                "modality": cfg["modality"],
+                "route": copy.deepcopy(cfg["route"]),
+            }
+    else:
+        for name in AUTONOMY_ROLES:
+            if name in validated["roles"]:
+                cfg = validated["roles"][name]
+                proto = cfg["parameters"].get("protocol")
+                modality = "decision" if name == "selector" and proto == "decision" else "llm"
+                slots_info[name] = {
+                    "model": cfg["model"],
+                    "modality": modality,
+                    "route": {"application": "default", "function": name},
+                }
+    distinct_models = sorted({entry["model"] for entry in slots_info.values()})
+    return {
+        "schema": validated["schema"],
+        "policy_version": validated.get("policy_version", "v1"),
+        "slots": slots_info,
+        "distinct_models": distinct_models,
+        "resident_model_count": len(distinct_models),
+        "slot_count": len(slots_info),
+    }
 
 
 def public_profile(value):
@@ -374,41 +587,269 @@ class _NoRedirect(HTTPRedirectHandler):
         raise GatewayError("OQLLM redirects are forbidden")
 
 
-def admit_context_budget(payload, *, context_size: int, reserved_output_tokens: int = 0) -> dict[str, int]:
-    """Estimate UTF-8 input tokens conservatively and reserve output tokens before dispatch."""
-    if type(context_size) is not int or context_size < 1:
+def _render_prompt_for_tokenization(payload) -> str:
+    """Deterministically serialize messages, tools, response_format schemas, and decision state without truncation."""
+    parts: list[str] = []
+    messages = payload.get("messages")
+    if messages is not None:
+        if not isinstance(messages, list):
+            raise ProfileError("Request messages must be a JSON array")
+        for msg in messages:
+            if not isinstance(msg, dict):
+                raise ProfileError("Each message must be a JSON object")
+            role = msg.get("role", "user")
+            name = msg.get("name")
+            header = f"{role}:{name}" if isinstance(name, str) and name else str(role)
+            content = msg.get("content", "")
+            content_str = (
+                content
+                if isinstance(content, str)
+                else json.dumps(content, ensure_ascii=False, allow_nan=False, sort_keys=True)
+            )
+            extra_fields = {k: v for k, v in msg.items() if k not in {"role", "name", "content"}}
+            extra = (
+                "\n" + json.dumps(extra_fields, ensure_ascii=False, allow_nan=False, sort_keys=True)
+                if extra_fields
+                else ""
+            )
+            parts.append(f"<|im_start|>{header}\n{content_str}{extra}<|im_end|>")
+    for section, tag in (("tools", "tools"), ("response_format", "response_format")):
+        value = payload.get(section)
+        if value is not None:
+            parts.append(f"<|{tag}|>\n{json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)}<|end|>")
+    for section in ("state", "questions"):
+        value = payload.get(section)
+        if value is not None:
+            serialized = json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)
+            parts.append(f"<|{section}|>\n{serialized}<|end|>")
+    return "\n".join(parts)
+
+
+def _resolve_tokenizer(tokenizers, *, model: str | None, tokenizer_id: str | None):
+    if tokenizers is None:
+        return None
+    if hasattr(tokenizers, "encode") or callable(tokenizers):
+        return tokenizers
+    if isinstance(tokenizers, dict):
+        if tokenizer_id and tokenizer_id != "unknown" and tokenizer_id in tokenizers:
+            return tokenizers[tokenizer_id]
+        if model and model in tokenizers:
+            return tokenizers[model]
+        if "*" in tokenizers:
+            return tokenizers["*"]
+    return None
+
+
+def _count_with_tokenizer(
+    spec,
+    rendered_text: str,
+    *,
+    tokenizer_id: str,
+    tokenizer_revision: str,
+    template_revision: str,
+):
+    if hasattr(spec, "encode"):
+        encoded = spec.encode(rendered_text)
+        return (
+            len(encoded),
+            getattr(spec, "tokenizer_id", getattr(spec, "name", tokenizer_id)),
+            getattr(spec, "revision", getattr(spec, "tokenizer_revision", tokenizer_revision)),
+            getattr(spec, "template_revision", template_revision),
+            "encoder",
+        )
+    if callable(spec):
+        out = spec(rendered_text)
+        if isinstance(out, dict):
+            count = out.get("prompt_tokens")
+            if type(count) is not int or count < 0:
+                raise ContextBudgetError("Tokenizer returned invalid prompt_tokens", reason="unknown_tokenizer")
+            return (
+                count,
+                out.get("tokenizer_id", tokenizer_id),
+                out.get("tokenizer_revision", tokenizer_revision),
+                out.get("template_revision", template_revision),
+                "callable",
+            )
+        if type(out) is int and out >= 0:
+            return (
+                out,
+                getattr(spec, "tokenizer_id", tokenizer_id),
+                getattr(spec, "revision", getattr(spec, "tokenizer_revision", tokenizer_revision)),
+                getattr(spec, "template_revision", template_revision),
+                "callable",
+            )
+    raise ContextBudgetError("Registered tokenizer could not encode prompt", reason="unknown_tokenizer")
+
+
+def evaluate_context_budget(
+    payload,
+    *,
+    context_size: int | None,
+    reserved_output_tokens: int = 0,
+    model: str | None = None,
+    model_context: int | None = None,
+    tokenizer=None,
+    tokenizer_id: str | None = None,
+    tokenizer_revision: str | None = None,
+    template_revision: str | None = None,
+    unknown_tokenizer_policy: str = "byte_bound",
+    policy_version: str | None = None,
+) -> dict[str, object]:
+    """Compute a deterministic context budget admission receipt without silently truncating input sections."""
+    if unknown_tokenizer_policy not in UNKNOWN_TOKENIZER_POLICIES:
+        raise ProfileError(f"Unsupported unknown_tokenizer_policy: {unknown_tokenizer_policy}")
+    if context_size is not None and (type(context_size) is not int or context_size < 1):
         raise ProfileError("Invalid context_size budget")
+    if model_context is not None and (type(model_context) is not int or model_context < 1):
+        raise ProfileError("Invalid model_context budget")
     if type(reserved_output_tokens) is not int or reserved_output_tokens < 0:
         raise ProfileError("Invalid reserved output token budget")
-    sections = {key: payload[key] for key in ("messages", "state", "questions") if payload.get(key) is not None}
-    serialized = json.dumps(sections, ensure_ascii=False, allow_nan=False).encode("utf-8") if sections else b""
-    input_tokens = max(1, (len(serialized) + 3) // 4) if sections else 0
-    total_tokens = input_tokens + reserved_output_tokens
-    if total_tokens > context_size:
-        raise ProfileError(f"Request exceeds configured context_size budget ({total_tokens} > {context_size})")
-    return {
-        "context_size": context_size,
-        "estimated_input_tokens": input_tokens,
+    contexts = [c for c in (context_size, model_context) if c is not None]
+    effective_context = min(contexts) if contexts else None
+    if effective_context is None:
+        raise ProfileError("Invalid context_size budget")
+
+    resolved_tok_id = tokenizer_id or "unknown"
+    resolved_tok_rev = tokenizer_revision or ("unknown" if resolved_tok_id == "unknown" else "unspecified")
+    resolved_tpl_rev = template_revision or "unknown"
+    rendered = _render_prompt_for_tokenization(payload)
+
+    base_receipt = {
+        "effective_model": model,
+        "policy_version": policy_version or "v1",
+        "tokenizer_id": resolved_tok_id,
+        "tokenizer_revision": resolved_tok_rev,
+        "template_revision": resolved_tpl_rev,
+        "tokenizer_exact": False,
+        "tokenizer_method": "unknown",
+        "unknown_tokenizer_policy": unknown_tokenizer_policy,
+        "context_size": effective_context,
+        "effective_context": effective_context,
         "reserved_output_tokens": reserved_output_tokens,
-        "remaining_tokens": context_size - total_tokens,
+    }
+
+    if tokenizer is not None and tokenizer != "unknown":
+        prompt_tokens, tok_id, tok_rev, tpl_rev, method = _count_with_tokenizer(
+            tokenizer,
+            rendered,
+            tokenizer_id=resolved_tok_id,
+            tokenizer_revision=resolved_tok_rev,
+            template_revision=resolved_tpl_rev,
+        )
+        exact = True
+    elif unknown_tokenizer_policy == "fail_closed":
+        return {
+            **base_receipt,
+            "prompt_tokens": None,
+            "estimated_input_tokens": None,
+            "total_tokens": None,
+            "remaining_tokens": None,
+            "admitted": False,
+            "refusal_reason": (
+                f"unknown_tokenizer: no verified tokenizer for model {model or '<unspecified>'} "
+                "(policy=fail_closed)"
+            ),
+        }
+    else:
+        prompt_tokens = len(rendered.encode("utf-8")) if rendered else 0
+        tok_id, tok_rev, tpl_rev = resolved_tok_id, resolved_tok_rev, resolved_tpl_rev
+        method, exact = "byte_bound", False
+
+    total_tokens = prompt_tokens + reserved_output_tokens
+    remaining = effective_context - total_tokens
+    admitted = total_tokens <= effective_context
+    refusal_reason = (
+        None
+        if admitted
+        else (
+            f"context_budget_exceeded: prompt_tokens ({prompt_tokens}) + reserved_output_tokens "
+            f"({reserved_output_tokens}) = {total_tokens} > effective_context ({effective_context})"
+        )
+    )
+    return {
+        **base_receipt,
+        "tokenizer_id": tok_id,
+        "tokenizer_revision": tok_rev,
+        "template_revision": tpl_rev,
+        "tokenizer_exact": exact,
+        "tokenizer_method": method,
+        "prompt_tokens": prompt_tokens,
+        "estimated_input_tokens": prompt_tokens,
+        "total_tokens": total_tokens,
+        "remaining_tokens": remaining,
+        "admitted": admitted,
+        "refusal_reason": refusal_reason,
     }
 
 
+def _raise_context_budget_error(receipt: dict[str, object]) -> None:
+    reason = "unknown_tokenizer" if receipt["prompt_tokens"] is None else "context_budget_exceeded"
+    if reason == "unknown_tokenizer":
+        model = receipt["effective_model"] or "<unspecified>"
+        raise ContextBudgetError(
+            f"Unknown tokenizer refused dispatch for model {model}",
+            admission=receipt,
+            reason=reason,
+        )
+    raise ContextBudgetError(
+        "Request exceeds configured context_size budget "
+        f"({receipt['total_tokens']} > {receipt['effective_context']})",
+        admission=receipt,
+        reason=reason,
+    )
+
+
+def admit_context_budget(
+    payload,
+    *,
+    context_size: int | None,
+    reserved_output_tokens: int = 0,
+    model: str | None = None,
+    model_context: int | None = None,
+    tokenizer=None,
+    tokenizer_id: str | None = None,
+    tokenizer_revision: str | None = None,
+    template_revision: str | None = None,
+    unknown_tokenizer_policy: str = "byte_bound",
+    policy_version: str | None = None,
+) -> dict[str, object]:
+    """Admit prompt + reserved output tokens against effective context or raise ContextBudgetError."""
+    receipt = evaluate_context_budget(
+        payload,
+        context_size=context_size,
+        reserved_output_tokens=reserved_output_tokens,
+        model=model,
+        model_context=model_context,
+        tokenizer=tokenizer,
+        tokenizer_id=tokenizer_id,
+        tokenizer_revision=tokenizer_revision,
+        template_revision=template_revision,
+        unknown_tokenizer_policy=unknown_tokenizer_policy,
+        policy_version=policy_version,
+    )
+    if not receipt["admitted"]:
+        _raise_context_budget_error(receipt)
+    return receipt
+
+
 class GatewayClient:
-    def __init__(self, profile, *, application="heyasa"):
+    def __init__(self, profile, *, application="heyasa", tokenizers=None, model_contexts=None):
         self.profile = validate_profile(profile)
         if not self.profile["enabled"]:
             raise ProfileError("AI gateway profile is disabled")
         self.application = application
+        self.tokenizers = tokenizers
+        self.model_contexts = dict(model_contexts) if model_contexts is not None else {}
+        self.last_admission = None
 
-    def _request(self, path, *, payload=None, timeout=30, role="configuration", request_id=None):
+    def _request(self, path, *, payload=None, timeout=30, role="configuration", request_id=None, application=None):
         gateway = self.profile["gateway"]
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode() if payload is not None else None
         if body is not None and len(body) > MAX_EXCHANGE_BYTES:
             raise ProfileError("AI request exceeds the size limit")
         headers = {
             "Content-Type": "application/json",
-            "X-Subactor-Application": self.application,
+            "X-Subactor-Application": application or self.application,
             "X-Subactor-Function": role,
         }
         if request_id is not None:
@@ -449,99 +890,272 @@ class GatewayClient:
             raise GatewayError("OQLLM returned an inference error", **evidence)
         return (result, evidence) if request_id is not None else result
 
+    @contextlib.contextmanager
+    def _generation_reservation(self, budget, reserved_output: int):
+        if budget is None:
+            yield reserved_output, {}
+            return
+        from .generation import GenerationBudget, output_count
+
+        if not isinstance(budget, GenerationBudget):
+            raise ProfileError("Invalid generation_budget instance")
+        with budget._lock:
+            if budget._unknown:
+                raise ProfileError("Generation budget usage is unknown; refusing dispatch")
+            available = max(0, budget._limit - budget._spent - budget._reserved)
+            if available == 0:
+                raise ProfileError("Generation budget exhausted")
+            reserve = min(reserved_output, available) if reserved_output > 0 else available
+            budget._reserved += reserve
+        settlement: dict[str, object] = {"usage": None, "dispatched": False}
+        try:
+            yield reserve, settlement
+        finally:
+            count = output_count(settlement["usage"]) if settlement["dispatched"] else 0
+            with budget._lock:
+                budget._reserved -= reserve
+                budget._unknown |= count is None
+                if count is not None:
+                    budget._spent += count
+
+    def _resolve_target(self, target):
+        slots = self.profile.get("slots", {})
+        if isinstance(slots, dict) and target in slots:
+            slot = slots[target]
+            return {
+                "target": target,
+                "is_slot": True,
+                "application": slot["route"]["application"],
+                "function": slot["route"]["function"],
+                "modality": slot["modality"],
+                "model": slot["model"],
+                "parameters": dict(slot["parameters"]),
+                "budget": copy.deepcopy(slot["budget"]),
+            }
+        if target in (*ROLES, *AUTONOMY_ROLES):
+            if target not in self.profile["roles"]:
+                raise ProfileError(f"AI runtime profile does not configure role: {target}")
+            cfg = self.profile["roles"][target]
+            params = dict(cfg["parameters"])
+            protocol = params.get("protocol", "openai") if target in {"llm", *AUTONOMY_ROLES} else None
+            modality = (
+                "decision"
+                if (target == "decision" or (target == "selector" and protocol == "decision"))
+                else (target if target in {"stt", "tts"} else "llm")
+            )
+            return {
+                "target": target,
+                "is_slot": False,
+                "application": self.application,
+                "function": target,
+                "modality": modality,
+                "model": cfg["model"],
+                "parameters": params,
+                "budget": None,
+            }
+        raise ProfileError("Invalid AI inference role or request")
+
+    def _prepare_execution(self, target, payload, *, tokenizers=None):
+        if not isinstance(payload, dict):
+            raise ProfileError("Invalid AI inference role or request")
+        resolved = self._resolve_target(target)
+        parameters = resolved["parameters"]
+        timeout = parameters.pop("timeout", 120)
+        if "timeout" in payload:
+            deadline = payload["timeout"]
+            if type(deadline) not in (int, float) or not math.isfinite(deadline) or deadline <= 0:
+                raise ProfileError("Invalid caller inference deadline")
+            timeout = min(timeout, deadline)
+        modality = resolved["modality"]
+        protocol = parameters.pop("protocol", "openai") if modality == "llm" else None
+        is_decision = modality == "decision"
+        is_llm = modality == "llm"
+        if is_llm and "max_tokens" in payload:
+            caller_cap = validate_parameters("llm", {"max_tokens": payload["max_tokens"]})["max_tokens"]
+            parameters["max_tokens"] = min(caller_cap, parameters.get("max_tokens", caller_cap))
+
+        budget_cfg = resolved["budget"]
+        effective_model = resolved["model"]
+        model_ctx = self.model_contexts.get(effective_model)
+        if budget_cfg is not None:
+            ctx_size = budget_cfg.get("context_size", parameters.get("context_size"))
+            reserved_out = budget_cfg.get("reserved_output_tokens")
+            if reserved_out is None:
+                reserved_out = parameters.get("max_tokens", 0) if is_llm else 0
+            elif is_llm and "max_tokens" in parameters:
+                reserved_out = min(reserved_out, parameters["max_tokens"])
+            tok_id = budget_cfg.get("tokenizer", "unknown")
+            tok_rev = budget_cfg.get("tokenizer_revision", "unknown")
+            tpl_rev = budget_cfg.get("template_revision", "unknown")
+            unknown_policy = budget_cfg.get("unknown_tokenizer_policy", "fail_closed")
+        else:
+            ctx_size = parameters.get("context_size")
+            reserved_out = parameters.get("max_tokens", 0) if is_llm else 0
+            tok_id, tok_rev, tpl_rev = "unknown", "unknown", "unknown"
+            unknown_policy = "byte_bound"
+
+        tok_spec = _resolve_tokenizer(
+            tokenizers if tokenizers is not None else self.tokenizers,
+            model=effective_model,
+            tokenizer_id=tok_id,
+        )
+        admission = None
+        if (is_llm or is_decision) and (ctx_size is not None or model_ctx is not None):
+            admission = evaluate_context_budget(
+                payload,
+                context_size=ctx_size,
+                reserved_output_tokens=reserved_out,
+                model=effective_model,
+                model_context=model_ctx,
+                tokenizer=tok_spec,
+                tokenizer_id=tok_id,
+                tokenizer_revision=tok_rev,
+                template_revision=tpl_rev,
+                unknown_tokenizer_policy=unknown_policy,
+                policy_version=self.profile.get("policy_version", "v1"),
+            )
+            admission = {
+                **admission,
+                "target": resolved["target"],
+                "application": resolved["application"],
+                "function": resolved["function"],
+                "modality": modality,
+            }
+        return resolved, parameters, timeout, protocol, admission, reserved_out
+
+    def admit(self, target, payload, *, tokenizer=None):
+        """Evaluate slot/role routing and context budget admission without dispatching."""
+        _resolved, _params, _timeout, _proto, admission, _reserved = self._prepare_execution(
+            target, payload, tokenizers=tokenizer
+        )
+        return admission
+
     def infer_decision_with_receipt(self, payload, *, request_id):
         """Return the decision body and transport evidence observed on this HTTP response."""
         if not isinstance(request_id, str) or not re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{32})", request_id):
             raise ProfileError("Invalid decision request ID")
         return self._infer("decision", payload, request_id=request_id)
 
-    def infer(self, role, payload):
-        return self._infer(role, payload)
+    def infer_slot(self, slot_name, payload, *, request_id=None, generation_budget=None):
+        """Dispatch through a configured slot or role and return `(result, receipt)` with admission evidence."""
+        if request_id is not None and (
+            not isinstance(request_id, str) or not re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{32})", request_id)
+        ):
+            raise ProfileError("Invalid inference request ID")
+        result, transport, admission = self._infer_with_evidence(
+            slot_name, payload, request_id=request_id, generation_budget=generation_budget
+        )
+        receipt = {**transport, "admission": admission}
+        if generation_budget is not None:
+            receipt["generation_remaining_tokens"] = generation_budget.remaining_tokens
+        return result, receipt
 
-    def _infer(self, role, payload, *, request_id=None):
-        if role not in (*ROLES, *AUTONOMY_ROLES) or not isinstance(payload, dict):
-            raise ProfileError("Invalid AI inference role or request")
-        if role not in self.profile["roles"]:
-            raise ProfileError(f"AI runtime profile does not configure role: {role}")
-        config = self.profile["roles"][role]
-        parameters = dict(config["parameters"])
-        timeout = parameters.pop("timeout", 120)
-        if "timeout" in payload:
-            budget = payload["timeout"]
-            if type(budget) not in (int, float) or not math.isfinite(budget) or budget <= 0:
-                raise ProfileError("Invalid caller inference deadline")
-            timeout = min(timeout, budget)
-        protocol = parameters.pop("protocol", "openai") if role in {"llm", "planner", "selector", "generator"} else None
-        is_decision_role = role == "decision" or (role == "selector" and protocol == "decision")
-        is_llm_role = role in {"llm", "planner", "generator"} or (role == "selector" and not is_decision_role)
-        if is_llm_role and "max_tokens" in payload:
-            caller_cap = validate_parameters("llm", {"max_tokens": payload["max_tokens"]})["max_tokens"]
-            parameters["max_tokens"] = min(caller_cap, parameters.get("max_tokens", caller_cap))
-        if (is_llm_role or is_decision_role) and "context_size" in parameters:
-            admit_context_budget(
-                payload,
-                context_size=parameters["context_size"],
-                reserved_output_tokens=parameters.get("max_tokens", 0) if is_llm_role else 0,
-            )
-        if is_llm_role and protocol == "ollama":
-            keep_alive = (
-                validate_parameters("decision", {"keep_alive": payload["keep_alive"]})["keep_alive"]
-                if "keep_alive" in payload
-                else parameters.pop("keep_alive", None)
-            )
-            names = {"max_tokens": "num_predict", "context_size": "num_ctx"}
-            options = {names.get(name, name): value for name, value in parameters.items()}
-            request = {
-                "model": config["model"],
-                "messages": payload.get("messages", []),
-                "stream": False,
-                "options": options,
-                "timeout": timeout,
-            }
-            if keep_alive is not None:
-                request["keep_alive"] = keep_alive
-            response_format = payload.get("response_format")
-            if isinstance(response_format, dict):
-                kind = response_format.get("type")
-                if kind == "json_object":
-                    request["format"] = "json"
-                elif kind == "json_schema":
-                    request["format"] = response_format.get("json_schema", {}).get("schema")
-            result = self._request("/api/chat", payload=request, timeout=timeout, role=role)
-            if not isinstance(result.get("message"), dict):
-                raise GatewayError("OQLLM returned an invalid Ollama chat response")
-            return {
-                "model": result.get("model", config["model"]),
-                "choices": [{"message": result["message"]}],
-                "usage": {
-                    "prompt_tokens": result.get("prompt_eval_count"),
-                    "completion_tokens": result.get("eval_count"),
-                },
-            }
-        if is_llm_role and ("keep_alive" in parameters or "keep_alive" in payload):
-            raise ProfileError("Use the Ollama protocol for keep_alive residency control")
-        if is_llm_role and set(parameters) & {"top_k", "context_size", "repeat_penalty"}:
-            raise ProfileError("Use the Ollama protocol for native context/top-k/repetition controls")
-        if is_decision_role:
-            keep_alive = (
-                validate_parameters("decision", {"keep_alive": payload["keep_alive"]})["keep_alive"]
-                if "keep_alive" in payload
-                else parameters.get("keep_alive")
-            )
-            request = {**payload, "model": config["model"], "offline": True, "timeout": timeout}
-            if keep_alive is not None:
-                request["keep_alive"] = keep_alive
-            if request_id is not None:
-                return self._request(
-                    ENDPOINTS["decision"], payload=request, timeout=timeout, role=role, request_id=request_id
+    def infer(self, role, payload, *, generation_budget=None):
+        result, _transport, _admission = self._infer_with_evidence(role, payload, generation_budget=generation_budget)
+        return result
+
+    def _infer(self, role, payload, *, request_id=None, generation_budget=None):
+        result, transport, _admission = self._infer_with_evidence(
+            role, payload, request_id=request_id, generation_budget=generation_budget
+        )
+        return (result, transport) if request_id is not None else result
+
+    def _infer_with_evidence(self, target, payload, *, request_id=None, generation_budget=None):
+        resolved, parameters, timeout, protocol, admission, reserved_out = self._prepare_execution(target, payload)
+        if admission is not None:
+            self.last_admission = copy.deepcopy(admission)
+            if not admission["admitted"]:
+                _raise_context_budget_error(admission)
+        modality = resolved["modality"]
+        app, fn, model = resolved["application"], resolved["function"], resolved["model"]
+        is_decision = modality == "decision"
+        is_llm = modality == "llm"
+
+        with self._generation_reservation(generation_budget, reserved_out) as (budget_cap, settlement):
+            if generation_budget is not None and is_llm:
+                parameters["max_tokens"] = budget_cap
+            if is_llm and protocol == "ollama":
+                keep_alive = (
+                    validate_parameters("decision", {"keep_alive": payload["keep_alive"]})["keep_alive"]
+                    if "keep_alive" in payload
+                    else parameters.pop("keep_alive", None)
                 )
-            return self._request(ENDPOINTS["decision"], payload=request, timeout=timeout, role=role)
-        request = {**payload, **parameters, "model": config["model"]}
-        if is_llm_role:
-            request["stream"] = False
-        request["timeout"] = timeout
-        endpoint = ENDPOINTS["llm"] if is_llm_role else ENDPOINTS[role]
-        return self._request(endpoint, payload=request, timeout=timeout, role=role)
+                names = {"max_tokens": "num_predict", "context_size": "num_ctx"}
+                options = {names.get(name, name): value for name, value in parameters.items()}
+                request = {
+                    "model": model,
+                    "messages": payload.get("messages", []),
+                    "stream": False,
+                    "options": options,
+                    "timeout": timeout,
+                }
+                if keep_alive is not None:
+                    request["keep_alive"] = keep_alive
+                response_format = payload.get("response_format")
+                if isinstance(response_format, dict):
+                    kind = response_format.get("type")
+                    if kind == "json_object":
+                        request["format"] = "json"
+                    elif kind == "json_schema":
+                        request["format"] = response_format.get("json_schema", {}).get("schema")
+                settlement["dispatched"] = True
+                raw_resp = self._request(
+                    "/api/chat", payload=request, timeout=timeout, role=fn, request_id=request_id, application=app
+                )
+                raw_body, transport = raw_resp if request_id is not None else (raw_resp, {})
+                if not isinstance(raw_body.get("message"), dict):
+                    raise GatewayError("OQLLM returned an invalid Ollama chat response")
+                usage = {
+                    "prompt_tokens": raw_body.get("prompt_eval_count"),
+                    "completion_tokens": raw_body.get("eval_count"),
+                }
+                settlement["usage"] = usage
+                return (
+                    {
+                        "model": raw_body.get("model", model),
+                        "choices": [{"message": raw_body["message"]}],
+                        "usage": usage,
+                    },
+                    transport,
+                    admission,
+                )
+            if is_llm and ("keep_alive" in parameters or "keep_alive" in payload):
+                raise ProfileError("Use the Ollama protocol for keep_alive residency control")
+            if is_llm and set(parameters) & {"top_k", "context_size", "repeat_penalty"}:
+                raise ProfileError("Use the Ollama protocol for native context/top-k/repetition controls")
+            if is_decision:
+                keep_alive = (
+                    validate_parameters("decision", {"keep_alive": payload["keep_alive"]})["keep_alive"]
+                    if "keep_alive" in payload
+                    else parameters.get("keep_alive")
+                )
+                request = {**payload, "model": model, "offline": True, "timeout": timeout}
+                if keep_alive is not None:
+                    request["keep_alive"] = keep_alive
+                settlement["dispatched"] = True
+                raw_resp = self._request(
+                    ENDPOINTS["decision"],
+                    payload=request,
+                    timeout=timeout,
+                    role=fn,
+                    request_id=request_id,
+                    application=app,
+                )
+                body, transport = raw_resp if request_id is not None else (raw_resp, {})
+                settlement["usage"] = body.get("usage") if isinstance(body, dict) else None
+                return body, transport, admission
+            request = {**payload, **parameters, "model": model}
+            if is_llm:
+                request["stream"] = False
+            request["timeout"] = timeout
+            endpoint = ENDPOINTS["llm"] if is_llm else ENDPOINTS[modality]
+            settlement["dispatched"] = True
+            raw_resp = self._request(
+                endpoint, payload=request, timeout=timeout, role=fn, request_id=request_id, application=app
+            )
+            body, transport = raw_resp if request_id is not None else (raw_resp, {})
+            settlement["usage"] = body.get("usage") if isinstance(body, dict) else None
+            return body, transport, admission
 
     def capabilities(self):
         return self._request("/v1/ai/capabilities")
@@ -554,6 +1168,7 @@ def capabilities():
         "schema": "subllm.ai-capabilities/v1",
         "execution_mode": load_policy_config().execution.execution_mode,
         "profile_schema": SCHEMA,
+        "supported_profile_schemas": list(SUPPORTED_SCHEMAS),
         "roles": {role: {"endpoint": ENDPOINTS[role], "parameters": copy.deepcopy(PARAMETERS[role])} for role in ROLES},
         "autonomy_roles": {
             role: {
@@ -562,6 +1177,8 @@ def capabilities():
             }
             for role in AUTONOMY_ROLES
         },
+        "named_slots": True,
+        "unknown_tokenizer_policies": list(UNKNOWN_TOKENIZER_POLICIES),
         "switching": "new-request-snapshot",
         "stream_migration": False,
     }
