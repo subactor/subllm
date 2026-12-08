@@ -609,6 +609,23 @@ def get_upstream_ollama_models(
         return []
 
 
+def get_upstream_ollama_version(upstream_url: str = DEFAULT_OLLAMA_UPSTREAM, timeout: float = 0.5) -> str | None:
+    """Query live upstream Ollama ``/api/version`` without fabricating a backend version."""
+    url = f"{upstream_url.rstrip('/')}/api/version"
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "subllm-proxy"}), timeout=timeout) as resp:
+            if not 200 <= resp.status < 300:
+                return None
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    if isinstance(data, Mapping):
+        ver = data.get("version")
+        if isinstance(ver, str) and ver.strip():
+            return ver.strip()
+    return None
+
+
 def _catalog_model_entry(model_id: str, family: str, source: str, vision: bool) -> dict[str, Any]:
     return {
         "id": model_id,
@@ -617,7 +634,14 @@ def _catalog_model_entry(model_id: str, family: str, source: str, vision: bool) 
         "family": family,
         "families": [family],
         "parameter_size": "unknown",
+        "quantization_level": "remote",
         "source": source,
+        "locality": "remote",
+        "resource_kind": "model_alias",
+        "transport": "routed",
+        "size": None,
+        "digest": None,
+        "modified_at": None,
         "vision": vision,
     }
 
@@ -625,6 +649,9 @@ def _catalog_model_entry(model_id: str, family: str, source: str, vision: bool) 
 def _upstream_model_entry(m: Mapping[str, Any], name: str) -> dict[str, Any]:
     details = m.get("details") if isinstance(m.get("details"), dict) else {}
     family = details.get("family") or _model_family(name)
+    raw_size = m.get("size")
+    size = raw_size if type(raw_size) is int and raw_size >= 0 else None
+    capabilities = m.get("capabilities") if isinstance(m.get("capabilities"), list) else None
     return {
         "id": name,
         "name": name,
@@ -632,12 +659,17 @@ def _upstream_model_entry(m: Mapping[str, Any], name: str) -> dict[str, Any]:
         "family": family,
         "families": details.get("families", [family]),
         "parameter_size": details.get("parameter_size", "unknown"),
+        "quantization_level": details.get("quantization_level", "unknown"),
         "source": "ollama-upstream",
+        "locality": "local",
+        "resource_kind": "model_artifact",
+        "transport": "ollama",
         "vision": False,
         "details": details,
-        "size": m.get("size") if type(m.get("size")) is int else 0,
-        "digest": m.get("digest") if isinstance(m.get("digest"), str) else None,
-        "modified_at": m.get("modified_at") if isinstance(m.get("modified_at"), str) else None,
+        "size": size,
+        "digest": m.get("digest") if isinstance(m.get("digest"), str) and m.get("digest") else None,
+        "modified_at": m.get("modified_at") if isinstance(m.get("modified_at"), str) and m.get("modified_at") else None,
+        **({"capabilities": list(capabilities)} if capabilities is not None else {}),
     }
 
 
@@ -670,18 +702,51 @@ def list_proxy_models(
 
 
 def _ollama_tag_entry(m: Mapping[str, Any], now_iso: str) -> dict[str, Any]:
-    """One /api/tags entry: real Ollama metadata for local tags, no invented size for routed models (SUB-06)."""
+    """One /api/tags entry: authentic local metadata or explicit synthetic remote alias (SUB-06 / LLM-006)."""
+    del now_iso
     if m.get("source") == "ollama-upstream":
-        details = {"parent_model": "", "format": "gguf", "family": m["family"], "families": m["families"],
-                   "parameter_size": m["parameter_size"], "quantization_level": "unknown",
-                   **dict(m.get("details") or {})}
-        return {"name": m["name"], "model": m["model"], "modified_at": m.get("modified_at") or now_iso,
-                "size": m.get("size") or 0, "digest": m.get("digest") or "", "details": details}
+        details = {
+            "parent_model": "",
+            "format": "gguf",
+            "family": m["family"],
+            "families": m["families"],
+            "parameter_size": m["parameter_size"],
+            "quantization_level": "unknown",
+            **dict(m.get("details") or {}),
+        }
+        entry: dict[str, Any] = {
+            "name": m["name"],
+            "model": m["model"],
+            "modified_at": m.get("modified_at"),
+            "size": m.get("size"),
+            "digest": m.get("digest"),
+            "details": details,
+            "locality": "local",
+            "resource_kind": "model_artifact",
+            "metadata_origin": "upstream_ollama",
+        }
+        if "capabilities" in m:
+            entry["capabilities"] = m["capabilities"]
+        return entry
     return {
-        "name": m["name"], "model": m["model"], "modified_at": now_iso, "size": 0,
-        "digest": f"sha256:subllm_{m['id'].replace('/', '_')}",
-        "details": {"parent_model": "", "format": "remote", "family": m["family"], "families": m["families"],
-                    "parameter_size": m["parameter_size"], "quantization_level": "remote"},
+        "name": m["name"],
+        "model": m["model"],
+        "modified_at": None,
+        "size": 0,
+        "digest": None,
+        "locality": "remote",
+        "resource_kind": "model_alias",
+        "provider": m["source"],
+        "transport": "routed",
+        "metadata_origin": "synthetic_alias",
+        "details": {
+            "parent_model": "",
+            "format": "remote",
+            "family": m["family"],
+            "families": m["families"],
+            "parameter_size": m["parameter_size"],
+            "quantization_level": "remote",
+        },
     }
 
 
@@ -1132,6 +1197,16 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     "created": 1789747200,
                     "owned_by": m["source"],
                     "permission": [],
+                    "locality": m.get("locality", "local" if m["source"] == "ollama-upstream" else "remote"),
+                    "resource_kind": m.get(
+                        "resource_kind",
+                        "model_artifact" if m["source"] == "ollama-upstream" else "model_alias",
+                    ),
+                    "transport": m.get("transport", "ollama" if m["source"] == "ollama-upstream" else "routed"),
+                    "size": m.get("size"),
+                    "digest": m.get("digest"),
+                    "modified_at": m.get("modified_at"),
+                    "quantization_level": m.get("quantization_level", "unknown"),
                 }
                 for m in models
             ]
@@ -1160,6 +1235,24 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         self._seen_telemetry_attempts = set()
         return True
 
+    def _runtime_version_capabilities(self) -> dict[str, Any]:
+        proxy_version = _package_version()
+        if is_upstream_ollama_alive(self.ollama_upstream):
+            backend_version = get_upstream_ollama_version(self.ollama_upstream)
+            upstream_models = get_upstream_ollama_models(self.ollama_upstream)
+            native_d1_available = any(
+                _is_native_d1_model(str(m.get("name") or m.get("model") or ""))
+                for m in upstream_models
+            )
+        else:
+            backend_version = None
+            native_d1_available = False
+        return {
+            "proxy_version": proxy_version,
+            "backend_version": backend_version,
+            "native_d1_available": native_d1_available,
+        }
+
     def do_GET(self) -> None:
         self._init_request_deadline()
         if not self._init_request_correlation():
@@ -1175,7 +1268,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
         if path == "/v1/ai/capabilities":
             from .audio import speech_capabilities
-            self._json(200, speech_capabilities())
+            self._json(200, {**speech_capabilities(), **self._runtime_version_capabilities()})
             return
 
         if path in {"", "/", "/health"}:
@@ -1199,7 +1292,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/version":
-            self._json(200, {"version": "0.5.2-subllm"})
+            info = self._runtime_version_capabilities()
+            self._json(200, {"version": info["backend_version"] or info["proxy_version"], **info})
             return
 
         # Upstream proxy fallback
@@ -2022,7 +2116,11 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
 
     def _handle_ollama_show(self, payload: Mapping[str, Any]) -> None:
-        name = str(payload.get("name") or payload.get("model") or "glm-5.3")
+        raw_name = payload.get("name") if "name" in payload else payload.get("model")
+        if raw_name is not None and (not isinstance(raw_name, str) or not raw_name.strip()):
+            self._error(400, "INVALID_REQUEST", "model name must be a non-empty string")
+            return
+        name = raw_name.strip() if isinstance(raw_name, str) else "glm-5.3"
         base = name.split(":")[0]
         # Only the catalog's own names are routed (``id`` or ``id:latest``); any other tag, e.g.
         # qwen2.5-coder:7b, is local and described by Ollama even when /api/tags is slow.
@@ -2033,15 +2131,21 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             # SUB-06: a local tag is described by Ollama itself, not by a synthetic subllm modelfile.
             self._forward_upstream("POST", "/api/show", payload)
             return
+        if not routed:
+            self._error(404, "MODEL_NOT_FOUND", f"model '{name}' was not found locally or in catalog")
+            return
         family = _model_family(base)
         self._json(200, {
             "license": "Governed by Subactor policy",
-            "modelfile": f"FROM subllm:{base}\nPARAMETER temperature 0.7\n",
-            "parameters": "temperature 0.7",
+            "modelfile": f"FROM subllm:{base}",
+            "parameters": "",
             "template": "{{ .Prompt }}",
+            "locality": "remote",
+            "resource_kind": "model_alias",
+            "metadata_origin": "synthetic_alias",
             "details": {
                 "parent_model": "",
-                "format": "gguf",
+                "format": "remote",
                 "family": family,
                 "families": [family],
                 "parameter_size": "unknown",
