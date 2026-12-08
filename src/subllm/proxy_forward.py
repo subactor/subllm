@@ -5,10 +5,12 @@ Pure functions without I/O; the proxy handler owns the actual HTTP forward.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import re
+import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -141,6 +143,63 @@ def upstream_forward_timeout(payload: Any) -> float:
     return float(min(max(value, low), high))
 
 
+def parse_requested_timeout(payload: Any, default: float) -> tuple[float, bool]:
+    """Return ``(timeout_seconds, explicit)`` for generative requests, validating finite > 0."""
+    requested = payload.get("timeout") if isinstance(payload, Mapping) else None
+    if requested is None:
+        return float(default), False
+    try:
+        timeout = float(requested)
+    except (TypeError, ValueError):
+        timeout = math.nan
+    if isinstance(requested, bool) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and greater than zero")
+    return timeout, True
+
+
+def remaining_deadline_budget(
+    total: float | None,
+    deadline: float,
+    *,
+    now: float | None = None,
+) -> float:
+    """Remaining budget against ``deadline``, absorbing sub-5ms (<1%) dispatch overhead."""
+    current = time.monotonic() if now is None else now
+    remaining = deadline - current
+    if remaining <= 0 or total is None or total <= 0:
+        return remaining
+    elapsed = total - remaining
+    if 0 < elapsed < min(0.005, total * 0.01):
+        return float(total)
+    return remaining
+
+
+def compute_forward_attempt_timeout(
+    payload: Any,
+    *,
+    deadline: float | None = None,
+    total_budget: float | None = None,
+    explicit_timeout: bool = False,
+    now: float | None = None,
+) -> tuple[float, float, bool]:
+    """Compute ``(timeout_seconds, attempt_deadline, deadline_governed)`` for an upstream forward."""
+    raw_bound = upstream_forward_timeout(payload)
+    current = time.monotonic() if now is None else now
+    if deadline is None:
+        return raw_bound, current + raw_bound, False
+    remaining = remaining_deadline_budget(total_budget, deadline, now=current)
+    if remaining <= 0:
+        raise ForwardResponseError(
+            "UPSTREAM_TIMEOUT",
+            "request deadline exceeded before upstream dispatch",
+            status=504,
+        )
+    cap = float(UPSTREAM_FORWARD_TIMEOUT_BOUNDS[1]) if explicit_timeout else raw_bound
+    if remaining <= cap:
+        return float(remaining), float(deadline), True
+    return cap, float(current + cap), False
+
+
 def forward_usage_counts(path: str, body: bytes) -> dict[str, int]:
     """Token counts from a raw Ollama forward response; never returns or keeps content (SUB-04).
 
@@ -244,7 +303,20 @@ def freeze_forward_contract(
     return (native_contract if response_format is None else response_format), validator
 
 
-def read_bounded_body(stream: Any, max_bytes: int, *, kind: str = "response") -> bytes:
+def _tighten_stream_socket_timeout(stream: Any, remaining: float) -> None:
+    sock = getattr(getattr(getattr(stream, "fp", None), "raw", None), "_sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        with contextlib.suppress(OSError):
+            sock.settimeout(max(0.001, remaining))
+
+
+def read_bounded_body(
+    stream: Any,
+    max_bytes: int,
+    *,
+    kind: str = "response",
+    deadline: float | None = None,
+) -> bytes:
     """Read upstream HTTP body incrementally up to ``max_bytes`` without full over-allocation."""
     if max_bytes < 1:
         raise ValueError("max_bytes must be positive")
@@ -263,6 +335,15 @@ def read_bounded_body(stream: Any, max_bytes: int, *, kind: str = "response") ->
     chunks: list[bytes] = []
     total = 0
     while True:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ForwardResponseError(
+                    "UPSTREAM_TIMEOUT",
+                    f"upstream {kind} read exceeded request deadline",
+                    status=504,
+                )
+            _tighten_stream_socket_timeout(stream, remaining)
         step = min(_READ_CHUNK_BYTES, max_bytes - total + 1)
         try:
             piece = stream.read(step)
@@ -272,6 +353,12 @@ def read_bounded_body(stream: Any, max_bytes: int, *, kind: str = "response") ->
             zero_arg = True
         if not piece and not zero_arg:
             break
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ForwardResponseError(
+                "UPSTREAM_TIMEOUT",
+                f"upstream {kind} read exceeded request deadline",
+                status=504,
+            )
         if not isinstance(piece, (bytes, bytearray)):
             raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", f"upstream {kind} is not bytes")
         if zero_arg:

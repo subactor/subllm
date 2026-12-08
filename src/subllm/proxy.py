@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -73,10 +74,13 @@ from .proxy_forward import (
     ForwardJSONError,
     ForwardResponseError,
     LocalModelUnavailableError,
+    compute_forward_attempt_timeout,
     freeze_forward_contract,
     local_only_environ,
+    parse_requested_timeout,
     parse_strict_json_object,
     read_bounded_body,
+    remaining_deadline_budget,
     resolve_execution_mode,
     validate_forward_response,
 )
@@ -125,11 +129,28 @@ def _package_version() -> str:
         return "unknown"
 
 
+_CATALOG_DEADLINE: ContextVar[float | None] = ContextVar("_CATALOG_DEADLINE", default=None)
+
+
+def _probe_ollama_with_deadline(upstream_url: str, deadline: float | None) -> bool:
+    if deadline is None:
+        return bool(is_upstream_ollama_alive(upstream_url))
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False
+    if remaining < 0.5:
+        return bool(is_upstream_ollama_alive(upstream_url, remaining))
+    return bool(is_upstream_ollama_alive(upstream_url))
+
+
 def _resolve_system_one_ollama_upstream(configured_upstream: str) -> str:
     """Resolve an active local Ollama upstream for System One, falling back to DEFAULT_OLLAMA_UPSTREAM."""
-    if is_upstream_ollama_alive(configured_upstream):
+    deadline = _CATALOG_DEADLINE.get()
+    if _probe_ollama_with_deadline(configured_upstream, deadline):
         return configured_upstream
-    if configured_upstream != DEFAULT_OLLAMA_UPSTREAM and is_upstream_ollama_alive(DEFAULT_OLLAMA_UPSTREAM):
+    if configured_upstream != DEFAULT_OLLAMA_UPSTREAM and _probe_ollama_with_deadline(
+        DEFAULT_OLLAMA_UPSTREAM, deadline
+    ):
         return DEFAULT_OLLAMA_UPSTREAM
     return configured_upstream
 
@@ -148,7 +169,13 @@ def _is_d1(name: str) -> bool:
 
 
 def _installed_ollama_model_names(upstream_url: str) -> list[str]:
-    names = (str(m.get("name") or m.get("model") or "").strip() for m in get_upstream_ollama_models(upstream_url) or [])
+    deadline = _CATALOG_DEADLINE.get()
+    if deadline is None:
+        raw_models = get_upstream_ollama_models(upstream_url) or []
+    else:
+        rem = deadline - time.monotonic()
+        raw_models = get_upstream_ollama_models(upstream_url, min(0.8, max(0.001, rem))) or []
+    names = (str(m.get("name") or m.get("model") or "").strip() for m in raw_models)
     return [name for name in names if name]
 
 
@@ -275,7 +302,18 @@ def _complete_ollama_system_one(
         method="POST",
     )
     with urlopen(req, timeout=timeout_seconds) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+        try:
+            raw = read_bounded_body(
+                resp,
+                MAX_UPSTREAM_RESPONSE_BYTES,
+                kind="response",
+                deadline=time.monotonic() + timeout_seconds,
+            )
+        except ForwardResponseError as exc:
+            if exc.code == "UPSTREAM_TIMEOUT":
+                raise TimeoutError(str(exc)) from exc
+            raise
+    data = json.loads(raw.decode("utf-8"))
     return _ollama_system_one_response(data, ollama_model)
 
 
@@ -915,14 +953,7 @@ def _decide_route_flags(clean_model: str) -> tuple[bool, bool]:
 
 def _requested_timeout(payload: Mapping[str, Any], default: float) -> float:
     """Request ``timeout`` (or ``default``); ValueError when it is not finite and positive."""
-    requested = payload.get("timeout")
-    try:
-        timeout = default if requested is None else float(requested)
-    except (TypeError, ValueError):
-        timeout = math.nan
-    if isinstance(requested, bool) or not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("timeout must be finite and greater than zero")
-    return timeout
+    return parse_requested_timeout(payload, default)[0]
 
 
 def _ollama_usage_counts(response: CompletionResponse) -> tuple[Any, Any]:
@@ -1011,6 +1042,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         self._json(200, {"models": [_ollama_tag_entry(m, now_iso) for m in models]})
 
     def do_GET(self) -> None:
+        self._init_request_deadline()
         if not self._local_host():
             self._error(421, "PROXY-001", "host is not a local bind")
             return
@@ -1086,10 +1118,60 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def _init_request_deadline(self) -> None:
+        self._request_deadline: float | None = None
+        self._request_timeout_explicit = False
+        self._request_timeout_seconds: float | None = None
+
+    def _deadline_remaining(self) -> float | None:
+        deadline = getattr(self, "_request_deadline", None)
+        if deadline is None:
+            return None
+        return remaining_deadline_budget(getattr(self, "_request_timeout_seconds", None), deadline)
+
+    def _send_deadline_timeout(
+        self,
+        *,
+        message: str = "request deadline exceeded",
+        reason: str = "client_deadline_exceeded",
+        cancellation_state: str = "not_dispatched",
+    ) -> None:
+        self._error(
+            504,
+            "UPSTREAM_TIMEOUT",
+            message,
+            reason=reason,
+            cancellation_state=cancellation_state,
+        )
+
+    def _remaining_for_execution(self, fallback_timeout: float | None = None) -> float | None:
+        remaining = self._deadline_remaining()
+        if remaining is None:
+            return fallback_timeout
+        if remaining <= 0:
+            self._send_deadline_timeout(cancellation_state="not_dispatched")
+            return None
+        return min(remaining, fallback_timeout) if fallback_timeout is not None else remaining
+
+    def _probe_upstream_alive(self, upstream: str | None = None) -> bool | None:
+        target = upstream or self.ollama_upstream
+        remaining = self._deadline_remaining()
+        if remaining is not None and remaining <= 0:
+            return None
+        if remaining is not None and remaining < 0.5:
+            alive = bool(is_upstream_ollama_alive(target, remaining))
+        else:
+            alive = bool(is_upstream_ollama_alive(target))
+        post_remaining = self._deadline_remaining()
+        if post_remaining is not None and post_remaining <= 0:
+            return None
+        return alive
+
     def do_POST(self) -> None:
         self._forward_contract = None
         self._effective_execution_mode = load_policy_config().execution.execution_mode
         self._offline_override = False
+        self._init_request_deadline()
         if not self._local_host():
             self._error(421, "PROXY-001", "host is not a local bind")
             return
@@ -1165,31 +1247,77 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                              "X-Subactor-Duration-Ms": str(duration_ms),
                          })
 
-    def _decide_locally(self, upstream: str, clean_model: str, messages: list[dict[str, str]],
-                        payload: Mapping[str, Any], request: _DecideRequest, app: str, func: str,
-                        req_id: str) -> tuple[CompletionResponse | None, Exception | None]:
-        """Local Ollama attempt, then the small-Qwen fallback when a d1 model failed."""
+    def _decide_locally(
+        self, upstream: str, clean_model: str, messages: list[dict[str, str]],
+        payload: Mapping[str, Any], request: _DecideRequest, app: str, func: str,
+        req_id: str, *, deadline: float | None = None,
+    ) -> tuple[CompletionResponse | None, Exception | None]:
+        """Local Ollama attempt, then the small-Qwen fallback within one shared monotonic deadline."""
         # SUB-03: a cold local model gets the caller's budget (up to 120 s), not a fixed 6 s.
-        local_timeout = 6.0 if request.requested_timeout is None else min(request.timeout, 120.0)
+        local_cap = 6.0 if request.requested_timeout is None else min(request.timeout, 120.0)
+        remaining = remaining_deadline_budget(request.timeout, deadline) if deadline is not None else local_cap
+        if deadline is not None and remaining <= 0:
+            return None, ForwardResponseError(
+                "UPSTREAM_TIMEOUT",
+                "request deadline exceeded before local decision attempt",
+                status=504,
+            )
+        attempt_timeout = min(local_cap, remaining)
         last_error: Exception | None = None
-        local_model = _select_local_system_one_ollama_model(clean_model, upstream)
+        token = _CATALOG_DEADLINE.set(deadline)
+        try:
+            local_model = _select_local_system_one_ollama_model(clean_model, upstream)
+        finally:
+            _CATALOG_DEADLINE.reset(token)
         if local_model is not None:
+            if deadline is not None:
+                remaining = remaining_deadline_budget(request.timeout, deadline)
+                if remaining <= 0:
+                    return None, ForwardResponseError(
+                        "UPSTREAM_TIMEOUT",
+                        "request deadline exceeded during local model discovery",
+                        status=504,
+                    )
+                attempt_timeout = min(local_cap, remaining)
             try:
                 return _complete_ollama_system_one(
                     upstream, local_model, messages, temperature=request.temperature,
-                    timeout_seconds=local_timeout, request_payload=payload,
+                    timeout_seconds=attempt_timeout, request_payload=payload,
                     application=app, function=func, request_id=req_id,
                 ), None
             except Exception as exc:
                 last_error = exc
         if not (local_model and _is_d1(local_model)):
             return None, last_error
-        qwen_fallback = _select_local_system_one_ollama_model("qwen3.5:0.8b", upstream, exclude_d1=True)
+        if deadline is not None:
+            remaining = remaining_deadline_budget(request.timeout, deadline)
+            if remaining <= 0:
+                return None, ForwardResponseError(
+                    "UPSTREAM_TIMEOUT",
+                    "request deadline exceeded before local qwen fallback",
+                    status=504,
+                )
+        token = _CATALOG_DEADLINE.set(deadline)
+        try:
+            qwen_fallback = _select_local_system_one_ollama_model("qwen3.5:0.8b", upstream, exclude_d1=True)
+        finally:
+            _CATALOG_DEADLINE.reset(token)
         if not qwen_fallback:
             return None, last_error
+        if deadline is not None:
+            remaining = remaining_deadline_budget(request.timeout, deadline)
+            if remaining <= 0:
+                return None, ForwardResponseError(
+                    "UPSTREAM_TIMEOUT",
+                    "request deadline exceeded before local qwen fallback",
+                    status=504,
+                )
+            fallback_timeout = min(local_cap, remaining)
+        else:
+            fallback_timeout = local_cap
         try:
             return _complete_ollama_system_one(
-                upstream, qwen_fallback, messages, temperature=request.temperature, timeout_seconds=local_timeout,
+                upstream, qwen_fallback, messages, temperature=request.temperature, timeout_seconds=fallback_timeout,
             ), None
         except Exception as exc:
             return None, exc
@@ -1218,14 +1346,25 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
     def _decide_remotely(self, payload: Mapping[str, Any], messages: list[dict[str, str]], fallback_model: str,
                          app: str, func: str, timeout: float, req_id: str) -> CompletionResponse | None:
         """Routed fallback; None means an error response was already sent."""
+        remaining_timeout = self._remaining_for_execution(timeout)
+        if remaining_timeout is None:
+            return None
         fallback_payload = dict(payload)
         fallback_payload.setdefault("response_format", {"type": "json_object"})
         try:
-            return self._execute_model_or_route(fallback_model, messages, app, func, timeout, req_id,
+            return self._execute_model_or_route(fallback_model, messages, app, func, remaining_timeout, req_id,
                                                 fallback_payload)
         except Exception as exc:
             if not self._handle_contract_error(exc):
-                self._error(500, "COMPLETION_FAILED", str(exc))
+                diag = getattr(exc, "diagnostic_code", None)
+                rem = self._deadline_remaining()
+                if diag in {"SUBLLM-DEADLINE-EXCEEDED", "SUBLLM-REQUEST-DEADLINE"} or (rem is not None and rem <= 0):
+                    self._send_deadline_timeout(
+                        message=str(exc) or "request deadline exceeded",
+                        cancellation_state="unconfirmed",
+                    )
+                else:
+                    self._error(500, "COMPLETION_FAILED", str(exc))
             return None
 
     def _send_decide_result(self, payload: Mapping[str, Any], request: _DecideRequest, response: CompletionResponse,
@@ -1279,19 +1418,48 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
         messages = _build_system_one_messages(payload)
         t0 = time.monotonic()
+        deadline = t0 + request.timeout
+        self._request_deadline = deadline
+        self._request_timeout_seconds = request.timeout
+        self._request_timeout_explicit = request.requested_timeout is not None
         response: CompletionResponse | None = None
         last_error: Exception | None = None
-        upstream = _resolve_system_one_ollama_upstream(self.ollama_upstream)
+        upstream_token = _CATALOG_DEADLINE.set(deadline)
+        try:
+            upstream = _resolve_system_one_ollama_upstream(self.ollama_upstream)
+        finally:
+            _CATALOG_DEADLINE.reset(upstream_token)
         is_known_target, prefers_explicit_route = _decide_route_flags(clean_model)
-        if not prefers_explicit_route and is_upstream_ollama_alive(upstream):
-            response, last_error = self._decide_locally(upstream, clean_model, messages, payload, request,
-                                                        app, func, req_id)
+        if not prefers_explicit_route:
+            alive = self._probe_upstream_alive(upstream)
+            if alive is None:
+                self._send_deadline_timeout(
+                    message="request deadline exceeded during upstream discovery",
+                    cancellation_state="not_dispatched",
+                )
+                return
+            if alive:
+                response, last_error = self._decide_locally(
+                    upstream, clean_model, messages, payload, request,
+                    app, func, req_id, deadline=deadline,
+                )
         if response is None:
+            remaining = deadline - time.monotonic()
+            timed_out = remaining <= 0 or (
+                isinstance(last_error, ForwardResponseError) and last_error.code == "UPSTREAM_TIMEOUT"
+            )
+            if timed_out:
+                state = "unconfirmed" if last_error is not None else "not_dispatched"
+                self._send_deadline_timeout(
+                    message=str(last_error) if last_error is not None else "request deadline exceeded",
+                    cancellation_state=state,
+                )
+                return
             if not prefers_explicit_route and self._refuse_remote_decide(
                     request, is_known_target, declared, last_error, upstream, clean_model, req_id):
                 return
             response = self._decide_remotely(payload, messages, clean_model if is_known_target else f"{app}/{func}",
-                                             app, func, request.timeout, req_id)
+                                             app, func, remaining, req_id)
             if response is None:
                 return
         duration_ms = round((time.monotonic() - t0) * 1000)
@@ -1316,12 +1484,43 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return True
         if adaptive.requested_class(policy, clean_model) is not None:
             return False
-        return clean_model in {m.get("name") for m in get_upstream_ollama_models(self.ollama_upstream)}
+        remaining = self._deadline_remaining()
+        if remaining is not None and remaining <= 0:
+            raise ForwardResponseError(
+                "UPSTREAM_TIMEOUT",
+                "request deadline exceeded before model catalog lookup",
+                status=504,
+            )
+        if remaining is not None and remaining < 0.8:
+            catalog = get_upstream_ollama_models(self.ollama_upstream, remaining)
+        else:
+            catalog = get_upstream_ollama_models(self.ollama_upstream)
+        post_remaining = self._deadline_remaining()
+        if post_remaining is not None and post_remaining <= 0:
+            raise ForwardResponseError(
+                "UPSTREAM_TIMEOUT",
+                "request deadline exceeded during model catalog lookup",
+                status=504,
+            )
+        return clean_model in {m.get("name") for m in catalog}
 
     def _fast_forward_to_ollama(self, clean_model: str, path: str, payload: Mapping[str, Any]) -> bool:
         """Models unknown to SubLLM policy go straight to the local Ollama when it is up."""
-        if (self._may_forward_locally(clean_model)
-                and is_upstream_ollama_alive(self.ollama_upstream)):
+        try:
+            may_forward = self._may_forward_locally(clean_model)
+        except ForwardResponseError as err:
+            self._send_deadline_timeout(message=str(err), cancellation_state="not_dispatched")
+            return True
+        if not may_forward:
+            return False
+        alive = self._probe_upstream_alive()
+        if alive is None:
+            self._send_deadline_timeout(
+                message="request deadline exceeded during upstream discovery",
+                cancellation_state="not_dispatched",
+            )
+            return True
+        if alive:
             self._forward_upstream("POST", path, payload)
             return True
         return False
@@ -1340,12 +1539,31 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             extra_headers={"X-Subactor-Execution-Policy": "local_only"},
         )
 
-    def _prepare_generative_execution(self, payload: Mapping[str, Any]) -> bool:
+    def _prepare_generative_execution(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        default_timeout: float | None = None,
+    ) -> bool:
         try:
             effective_mode, offline = resolve_execution_mode(payload, load_policy_config().execution.execution_mode)
         except ValueError as exc:
             self._error(400, "INVALID_REQUEST", str(exc))
             return False
+        if getattr(self, "_request_deadline", None) is None:
+            fallback = (
+                load_policy_config().execution.attempt_timeout_seconds
+                if default_timeout is None
+                else default_timeout
+            )
+            try:
+                requested, explicit = parse_requested_timeout(payload, fallback)
+            except ValueError as exc:
+                self._error(400, "INVALID_REQUEST", str(exc))
+                return False
+            self._request_timeout_seconds = requested
+            self._request_timeout_explicit = explicit
+            self._request_deadline = time.monotonic() + requested
         self._effective_execution_mode = effective_mode
         self._offline_override = effective_mode == "local_only" and offline
         return True
@@ -1355,11 +1573,14 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return False
         if not _is_unmanaged_local_ollama_model(clean_model):
             return False
-        reason = (
-            "local_model_not_found"
-            if is_upstream_ollama_alive(self.ollama_upstream)
-            else "local_upstream_unavailable"
-        )
+        alive = self._probe_upstream_alive()
+        if alive is None:
+            self._send_deadline_timeout(
+                message="request deadline exceeded during upstream discovery",
+                cancellation_state="not_dispatched",
+            )
+            return True
+        reason = "local_model_not_found" if alive else "local_upstream_unavailable"
         self._local_model_unavailable(
             f"local model {clean_model!r} is unavailable in local_only execution_mode",
             reason=reason,
@@ -1370,16 +1591,34 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                              timeout: float, req_id: str | None, payload: Mapping[str, Any],
                              forward_path: str) -> CompletionResponse | None:
         """Routed completion; on failure the local Ollama forward or an error. None: a response was sent."""
+        effective_timeout = self._remaining_for_execution(timeout)
+        if effective_timeout is None:
+            return None
         try:
-            return self._execute_model_or_route(clean_model, messages, app, func, timeout, req_id, payload)
+            return self._execute_model_or_route(clean_model, messages, app, func, effective_timeout, req_id, payload)
         except Exception as exc:
             if self._handle_contract_error(exc):
                 return None
-            if (getattr(self, "_effective_execution_mode", "standard") != "local_only"
-                    and not adaptive.policy()
-                    and is_upstream_ollama_alive(self.ollama_upstream)):
-                self._forward_upstream("POST", forward_path, payload)
+            diag = getattr(exc, "diagnostic_code", None)
+            rem = self._deadline_remaining()
+            if diag in {"SUBLLM-DEADLINE-EXCEEDED", "SUBLLM-REQUEST-DEADLINE"} or (rem is not None and rem <= 0):
+                self._send_deadline_timeout(
+                    message=str(exc) or "request deadline exceeded",
+                    cancellation_state="unconfirmed",
+                )
                 return None
+            if (getattr(self, "_effective_execution_mode", "standard") != "local_only"
+                    and not adaptive.policy()):
+                alive = self._probe_upstream_alive()
+                if alive is None:
+                    self._send_deadline_timeout(
+                        message="request deadline exceeded before upstream forward",
+                        cancellation_state="not_dispatched",
+                    )
+                    return None
+                if alive:
+                    self._forward_upstream("POST", forward_path, payload)
+                    return None
             self._error(500, "COMPLETION_FAILED", str(exc))
             return None
 
@@ -1403,7 +1642,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
     def _run_with_ollama_options(self, payload: Mapping[str, Any], forward_path: str, handler_fn: Any) -> None:
         from .runtime_profile import ProfileError, ollama_parameter_scope
 
-        if not self._prepare_generative_execution(payload):
+        if not self._prepare_generative_execution(payload, default_timeout=60.0):
             return
         options = payload.get("options")
         clean_model, _ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
@@ -1437,17 +1676,15 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         if not isinstance(messages, list) or not messages:
             self._error(400, "INVALID_REQUEST", "messages array is required")
             return
-        try:
-            timeout = _requested_timeout(payload, load_policy_config().execution.attempt_timeout_seconds)
-        except ValueError as exc:
-            self._error(400, "INVALID_REQUEST", str(exc))
-            return
         req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created_ts = int(time.time())
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/v1/chat/completions", payload):
             return
         if self._reject_unavailable_local_model(clean_model):
+            return
+        timeout = self._remaining_for_execution()
+        if timeout is None:
             return
         if bool(payload.get("stream", False)):
             from .proxy_stream import serve_stream
@@ -1482,7 +1719,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
     def _handle_ollama_chat_with_parameters(self, payload: Mapping[str, Any]) -> None:
         from .runtime_profile import applied_request_parameters
 
-        if not self._prepare_generative_execution(payload):
+        if not self._prepare_generative_execution(payload, default_timeout=60.0):
             return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
         messages = payload.get("messages")
@@ -1491,12 +1728,14 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
         # Ollama defaults to stream: true unless stream: false is explicitly sent
         stream = payload.get("stream", True)
-        timeout = 60.0
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/api/chat", payload):
             return
         if self._reject_unavailable_local_model(clean_model):
+            return
+        timeout = self._remaining_for_execution()
+        if timeout is None:
             return
         if stream:
             from .proxy_stream import serve_stream
@@ -1547,7 +1786,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
     def _handle_ollama_generate_with_parameters(self, payload: Mapping[str, Any]) -> None:
         from .runtime_profile import applied_request_parameters
 
-        if not self._prepare_generative_execution(payload):
+        if not self._prepare_generative_execution(payload, default_timeout=60.0):
             return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
         prompt = str(payload.get("prompt") or "")
@@ -1555,12 +1794,14 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         messages: list[dict[str, str]] = [{"role": "system", "content": system}] if system else []
         messages.append({"role": "user", "content": prompt or " "})
         stream = payload.get("stream", True)
-        timeout = 60.0
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/api/generate", payload):
             return
         if self._reject_unavailable_local_model(clean_model):
+            return
+        timeout = self._remaining_for_execution()
+        if timeout is None:
             return
         t0 = time.monotonic()
         response = self._complete_or_forward(clean_model, messages, app, func, timeout, None, payload,
@@ -1708,14 +1949,32 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"}
         req = Request(url, data=data, headers=headers, method=method)
-        timeout = upstream_forward_timeout(payload)
         started = time.monotonic()
+        deadline = getattr(self, "_request_deadline", None)
+        explicit_timeout = bool(getattr(self, "_request_timeout_explicit", False))
+        try:
+            timeout, attempt_deadline, deadline_governed = compute_forward_attempt_timeout(
+                payload,
+                deadline=deadline,
+                total_budget=getattr(self, "_request_timeout_seconds", None),
+                explicit_timeout=explicit_timeout,
+                now=started,
+            )
+        except ForwardResponseError as err:
+            self._record_forward(method, path, payload, started, err.status, "CLIENT_DEADLINE_EXCEEDED", b"")
+            self._send_deadline_timeout(message=str(err), cancellation_state="not_dispatched")
+            return
         contract = getattr(self, "_forward_contract", None)
         response_format, validator = contract if contract else (None, None)
         streaming = isinstance(payload, Mapping) and bool(payload.get("stream", False))
         try:
             with urlopen(req, timeout=timeout) as resp:
-                body = read_bounded_body(resp, MAX_UPSTREAM_RESPONSE_BYTES, kind="response")
+                body = read_bounded_body(
+                    resp,
+                    MAX_UPSTREAM_RESPONSE_BYTES,
+                    kind="response",
+                    deadline=attempt_deadline,
+                )
                 if method == "POST" and 200 <= resp.status < 300:
                     validate_forward_response(
                         path,
@@ -1725,39 +1984,75 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                         streaming=streaming,
                     )
                 self._record_forward(method, path, payload, started, resp.status, None, body)
-                self.send_response(resp.status)
-                self._send_cors_headers()
-                for k, v in resp.headers.items():
-                    if k.lower() not in {"transfer-encoding", "content-length", "access-control-allow-origin",
-                                         "x-subactor-execution-policy", "x-subactor-applied-parameters"}:
-                        self.send_header(k, v)
-                policy_mode = (
-                    getattr(self, "_effective_execution_mode", None)
-                    or load_policy_config().execution.execution_mode
+                try:
+                    self.send_response(resp.status)
+                    self._send_cors_headers()
+                    for k, v in resp.headers.items():
+                        if k.lower() not in {"transfer-encoding", "content-length", "access-control-allow-origin",
+                                             "x-subactor-execution-policy", "x-subactor-applied-parameters"}:
+                            self.send_header(k, v)
+                    policy_mode = (
+                        getattr(self, "_effective_execution_mode", None)
+                        or load_policy_config().execution.execution_mode
+                    )
+                    self.send_header("X-Subactor-Execution-Policy", policy_mode)
+                    applied = isinstance(payload, Mapping) and isinstance(payload.get("options"), Mapping)
+                    if applied and payload["options"]:
+                        self.send_header("X-Subactor-Applied-Parameters", ",".join(sorted(payload["options"])))
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+                    return
+        except HTTPError as exc:
+            try:
+                body = read_bounded_body(
+                    exc,
+                    MAX_UPSTREAM_ERROR_BYTES,
+                    kind="error response",
+                    deadline=attempt_deadline,
                 )
-                self.send_header("X-Subactor-Execution-Policy", policy_mode)
-                if isinstance(payload, Mapping) and isinstance(payload.get("options"), Mapping) and payload["options"]:
-                    self.send_header("X-Subactor-Applied-Parameters", ",".join(sorted(payload["options"])))
+            except ForwardResponseError as err:
+                client_expired = err.code == "UPSTREAM_TIMEOUT" and deadline_governed
+                diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else err.code
+                self._record_forward(method, path, payload, started, err.status, diag, b"")
+                if err.code == "UPSTREAM_TIMEOUT":
+                    self._error(
+                        err.status,
+                        err.code,
+                        str(err),
+                        reason="client_deadline_exceeded" if client_expired else "upstream_timeout",
+                        cancellation_state="unconfirmed",
+                    )
+                else:
+                    self._error(err.status, err.code, str(err))
+                return
+            self._record_forward(method, path, payload, started, exc.code, f"HTTP_{exc.code}", b"")
+            try:
+                self.send_response(exc.code)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-        except HTTPError as exc:
-            try:
-                body = read_bounded_body(exc, MAX_UPSTREAM_ERROR_BYTES, kind="error response")
-            except ForwardResponseError as err:
-                self._record_forward(method, path, payload, started, err.status, err.code, b"")
-                self._error(err.status, err.code, str(err))
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
                 return
-            self._record_forward(method, path, payload, started, exc.code, f"HTTP_{exc.code}", b"")
-            self.send_response(exc.code)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
         except ForwardResponseError as err:
-            self._record_forward(method, path, payload, started, err.status, err.code, b"")
-            self._error(err.status, err.code, str(err))
+            client_expired = err.code == "UPSTREAM_TIMEOUT" and deadline_governed
+            diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else err.code
+            self._record_forward(method, path, payload, started, err.status, diag, b"")
+            if err.code == "UPSTREAM_TIMEOUT":
+                self._error(
+                    err.status,
+                    err.code,
+                    str(err),
+                    reason="client_deadline_exceeded" if client_expired else "upstream_timeout",
+                    cancellation_state="unconfirmed",
+                )
+            else:
+                self._error(err.status, err.code, str(err))
         except CompletionError as exc:
             self._record_forward(
                 method, path, payload, started, 500, getattr(exc, "diagnostic_code", None) or "COMPLETION_FAILED", b""
@@ -1766,8 +2061,16 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 self._error(500, "COMPLETION_FAILED", str(exc))
         except (TimeoutError, URLError) as exc:
             if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
-                self._record_forward(method, path, payload, started, 504, "UPSTREAM_TIMEOUT", b"")
-                self._error(504, "UPSTREAM_TIMEOUT", f"upstream Ollama did not answer within {timeout:g} s")
+                client_expired = deadline_governed or (deadline is not None and time.monotonic() >= deadline)
+                diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else "UPSTREAM_TIMEOUT"
+                self._record_forward(method, path, payload, started, 504, diag, b"")
+                self._error(
+                    504,
+                    "UPSTREAM_TIMEOUT",
+                    f"upstream Ollama did not answer within {timeout:g} s",
+                    reason="client_deadline_exceeded" if client_expired else "upstream_timeout",
+                    cancellation_state="unconfirmed",
+                )
             else:
                 self._record_forward(method, path, payload, started, 502, "UPSTREAM_UNAVAILABLE", b"")
                 self._error(502, "UPSTREAM_UNAVAILABLE", f"failed to connect to upstream Ollama: {exc.reason}")
@@ -1828,19 +2131,35 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
     def _json(self, status: int, payload: Any, extra_headers: Mapping[str, str] | None = None) -> None:
         body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
-        self.send_response(status)
-        self._send_cors_headers()
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        if extra_headers:
-            for k, v in extra_headers.items():
-                self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self._send_cors_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
-    def _error(self, status: int, code: str, message: str) -> None:
-        self._json(status, {"error": {"code": code, "message": message}})
+    def _error(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        reason: str | None = None,
+        cancellation_state: str | None = None,
+    ) -> None:
+        error: dict[str, Any] = {"code": code, "message": message}
+        if reason is not None:
+            error["reason"] = reason
+        if cancellation_state is not None:
+            error["cancellation_state"] = cancellation_state
+        self._json(status, {"error": error})
 
     def _handle_contract_error(self, error: Exception) -> bool:
         """Never send an invalid or unavailable acceptance gate to raw upstream."""
