@@ -159,3 +159,273 @@ def test_parse_strict_json_object_and_correlated_telemetry():
         "/api/chat", b"{}", client_request_id="req-client-1", proxy_request_id="proxy-9",
         attempt_id="att-1", seen_attempts=seen,
     ) is None
+
+
+def _post_with_body(server, path: str, payload: dict) -> tuple[int, dict, bytes]:
+    req = Request(
+        f"http://127.0.0.1:{server.server_address[1]}{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Subactor-Application": "autodo",
+                 "X-Subactor-Function": "decide"},
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+            ctype = resp.headers.get("Content-Type", "")
+            body: dict = {}
+            if "application/json" in ctype or (raw.strip().startswith(b"{") and b"\n" not in raw.strip()):
+                try:
+                    body = json.loads(raw.decode("utf-8"))
+                except json.JSONDecodeError:
+                    body = {}
+            return resp.status, body, raw
+    except HTTPError as exc:
+        raw = exc.read()
+        return exc.code, json.loads(raw.decode("utf-8")), raw
+
+
+_INT_VALUE_SCHEMA = {
+    "type": "object",
+    "properties": {"value": {"type": "integer"}},
+    "required": ["value"],
+    "additionalProperties": False,
+}
+
+
+def test_raw_local_forwarding_enforces_response_format_and_native_format_schema(monkeypatch):
+    served: list[tuple[int, bytes, dict[str, str]]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            data = json.dumps({"models": [{"name": "fixture-local:4b"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            status, body, extra = served.pop(0)
+            self.send_response(status)
+            self.send_header("Content-Type", extra.get("Content-Type", "application/json"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *a, **k: True)
+    monkeypatch.setattr(proxy.adaptive, "policy", lambda *a, **kw: None)
+    monkeypatch.setattr(proxy, "complete", lambda *a, **kw: pytest.fail("must not fall back to cloud"))
+    server = make_proxy_server("127.0.0.1", 0, ollama_upstream=f"http://127.0.0.1:{upstream.server_address[1]}")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        # 1. Native Ollama `format` schema mismatch -> 502 (never 200)
+        served.append((200, json.dumps({
+            "model": "fixture-local:4b",
+            "message": {"role": "assistant", "content": '{"value":"wrong-type"}'},
+            "done": True,
+        }).encode(), {}))
+        status, err, _ = _post_with_body(server, "/api/chat", {
+            "model": "fixture-local:4b",
+            "messages": [{"role": "user", "content": SECRET_PROMPT}],
+            "format": _INT_VALUE_SCHEMA,
+            "stream": False,
+        })
+        assert status == 502
+        assert err["error"]["code"] == "RESPONSE_QUALITY_REJECTED"
+        assert "wrong-type" not in json.dumps(err)
+        assert SECRET_PROMPT not in json.dumps(err)
+
+        # 2. Pretty-printed valid schema reply on `/api/generate` -> 200
+        served.append((200, json.dumps({
+            "model": "fixture-local:4b",
+            "response": '{"value": 42}',
+            "done": True,
+        }, indent=2).encode(), {}))
+        status, ok, _ = _post_with_body(server, "/api/generate", {
+            "model": "fixture-local:4b",
+            "prompt": "ok",
+            "format": _INT_VALUE_SCHEMA,
+            "stream": False,
+        })
+        assert status == 200 and ok["response"] == '{"value": 42}'
+
+        # 3. Duplicate keys / non-finite JSON in forwarded response_format -> 502
+        for bad_content in ('{"value":1,"value":2}', '{"value":NaN}'):
+            served.append((200, json.dumps({
+                "choices": [{"message": {"content": bad_content}, "finish_reason": "stop"}],
+            }).encode(), {}))
+            status, err, _ = _post_with_body(server, "/v1/chat/completions", {
+                "model": "fixture-local:4b",
+                "messages": [{"role": "user", "content": "ok"}],
+                "response_format": {"type": "json_schema", "json_schema": {"schema": _INT_VALUE_SCHEMA}},
+                "stream": False,
+            })
+            assert status == 502 and err["error"]["code"] in {"INVALID_UPSTREAM_RESPONSE", "RESPONSE_QUALITY_REJECTED"}
+
+        # 4. Streaming NDJSON incomplete (no done: true) and schema-valid complete stream
+        served.append((200, (
+            b'{"message":{"content":"{\\"value\\":"},"done":false}\n'
+            b'{"message":{"content":"7}"},"done":false}\n'
+        ), {"Content-Type": "application/x-ndjson"}))
+        status, err, _ = _post_with_body(server, "/api/chat", {
+            "model": "fixture-local:4b",
+            "messages": [{"role": "user", "content": "ok"}],
+            "format": _INT_VALUE_SCHEMA,
+            "stream": True,
+        })
+        assert status == 502 and err["error"]["code"] == "RESPONSE_INCOMPLETE"
+
+        served.append((200, (
+            b'{"message":{"content":"{\\"value\\":"},"done":false}\n'
+            b'{"message":{"content":"7}"},"done":true,"prompt_eval_count":5,"eval_count":2}\n'
+        ), {"Content-Type": "application/x-ndjson"}))
+        status, _, raw = _post_with_body(server, "/api/chat", {
+            "model": "fixture-local:4b",
+            "messages": [{"role": "user", "content": "ok"}],
+            "format": _INT_VALUE_SCHEMA,
+            "stream": True,
+        })
+        assert status == 200 and b'"done":true' in raw
+
+        # 5. SSE stream on /v1/chat/completions validated against response_format
+        served.append((200, (
+            b'data: {"choices":[{"delta":{"content":"{\\"value\\":\\"bad\\"}"}}]}\n\n'
+            b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            b'data: [DONE]\n\n'
+        ), {"Content-Type": "text/event-stream"}))
+        status, err, _ = _post_with_body(server, "/v1/chat/completions", {
+            "model": "fixture-local:4b",
+            "messages": [{"role": "user", "content": "ok"}],
+            "response_format": {"type": "json_schema", "json_schema": {"schema": _INT_VALUE_SCHEMA}},
+            "stream": True,
+        })
+        assert status == 502 and err["error"]["code"] == "RESPONSE_QUALITY_REJECTED"
+    finally:
+        server.shutdown()
+        server.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_raw_local_forwarding_bounds_success_error_and_stream_reads_and_keeps_catalog_parity(monkeypatch):
+    from subllm import CompletionResponse
+    from subllm.errors import RESPONSE_QUALITY_CODE
+    from subllm.proxy_forward import read_bounded_body
+
+    # Check read_bounded_body short-circuits oversized Content-Length BEFORE any read() call
+    class NeverReadStream:
+        headers = {"Content-Length": "900"}
+
+        def read(self, *_a):
+            raise AssertionError("must reject declared oversized Content-Length before reading")
+
+    with pytest.raises(proxy.ForwardResponseError) as exc_info:
+        read_bounded_body(NeverReadStream(), 256, kind="response")
+    assert exc_info.value.code == "UPSTREAM_RESPONSE_TOO_LARGE"
+
+    # Incremental read stops immediately upon crossing limit without buffering huge payload
+    class ChunkedInfinite:
+        headers: dict[str, str] = {}
+        reads = 0
+
+        def read(self, n=-1):
+            self.reads += 1
+            return b"x" * (n if n > 0 else 1024)
+
+    stream = ChunkedInfinite()
+    with pytest.raises(proxy.ForwardResponseError) as exc_info:
+        read_bounded_body(stream, 300, kind="response")
+    assert exc_info.value.code == "UPSTREAM_RESPONSE_TOO_LARGE"
+    assert stream.reads == 1
+
+    # End-to-end HTTP bounds for success, HTTP error body, and catalog/local parity
+    monkeypatch.setattr(proxy, "MAX_UPSTREAM_RESPONSE_BYTES", 256)
+    monkeypatch.setattr(proxy, "MAX_UPSTREAM_ERROR_BYTES", 128)
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *a, **k: True)
+    monkeypatch.setattr(proxy.adaptive, "policy", lambda *a, **kw: None)
+
+    responses: list[tuple[int, bytes]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            status, body = responses.pop(0)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    server = make_proxy_server("127.0.0.1", 0, ollama_upstream=f"http://127.0.0.1:{upstream.server_address[1]}")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        # Oversized upstream 200 body -> 502 UPSTREAM_RESPONSE_TOO_LARGE
+        responses.append((200, json.dumps({
+            "message": {"role": "assistant", "content": "A" * 400},
+            "done": True,
+        }).encode()))
+        status, err, _ = _post_with_body(server, "/api/chat", {
+            "model": "fixture-local:4b",
+            "messages": [{"role": "user", "content": "x"}],
+            "stream": False,
+        })
+        assert status == 502 and err["error"]["code"] == "UPSTREAM_RESPONSE_TOO_LARGE"
+
+        # Oversized upstream HTTP 500 error body -> 502 UPSTREAM_RESPONSE_TOO_LARGE
+        responses.append((500, json.dumps({"error": "E" * 300}).encode()))
+        status, err, _ = _post_with_body(server, "/api/chat", {
+            "model": "fixture-local:4b",
+            "messages": [{"role": "user", "content": "x"}],
+            "stream": False,
+        })
+        assert status == 502 and err["error"]["code"] == "UPSTREAM_RESPONSE_TOO_LARGE"
+
+        # Parity: routed and catalog executions passing native Ollama `format` receive normalized contract
+        seen_formats = []
+
+        def fake_complete(app, fn, messages, **kwargs):
+            seen_formats.append(("route", kwargs.get("response_format")))
+            return CompletionResponse('{"value": 9}', "zai", "glm-5.3")
+
+        def fake_direct(model_id, messages, **kwargs):
+            seen_formats.append(("catalog", kwargs.get("response_format")))
+            return CompletionResponse('{"value": 10}', "zai", model_id)
+
+        monkeypatch.setattr(proxy, "complete", fake_complete)
+        monkeypatch.setattr(proxy, "_complete_model_direct", fake_direct)
+        status, ok_route, _ = _post_with_body(server, "/api/chat", {
+            "model": "subactor-proxy/chat",
+            "messages": [{"role": "user", "content": "x"}],
+            "format": _INT_VALUE_SCHEMA,
+            "stream": False,
+        })
+        assert status == 200 and ok_route["message"]["content"] == '{"value": 9}'
+
+        status, ok_catalog, _ = _post_with_body(server, "/api/chat", {
+            "model": "glm-5.3",
+            "messages": [{"role": "user", "content": "x"}],
+            "format": _INT_VALUE_SCHEMA,
+            "stream": False,
+        })
+        assert status == 200 and ok_catalog["message"]["content"] == '{"value": 10}'
+        expected_contract = {"type": "json_schema", "json_schema": {"schema": _INT_VALUE_SCHEMA}}
+        assert seen_formats == [("route", expected_contract), ("catalog", expected_contract)]
+        # Suppress unused import warning on RESPONSE_QUALITY_CODE while confirming constant exists
+        assert RESPONSE_QUALITY_CODE
+    finally:
+        server.shutdown()
+        server.server_close()
+        upstream.shutdown()
+        upstream.server_close()
