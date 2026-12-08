@@ -101,6 +101,7 @@ from .proxy_security import ProxyUnauthorizedError as ProxyUnauthorizedError
 from .proxy_security import proxy_origin_allowed as proxy_origin_allowed
 from .proxy_security import require_route_bearer as require_route_bearer
 from .quality_schema import declared_schema_gate
+from .residency import LOCAL_ADMISSION
 from .stream_transport import ACTIVE_STREAM, stream_error, supported_routes
 from .types import ResolvedRoute
 from .usage import record_attempt
@@ -304,18 +305,29 @@ def _complete_ollama_system_one(
     request_id: str | None = None,
 ) -> CompletionResponse:
     """Invoke local Ollama `/api/chat` with `think: false` and `format: json` for fast System One scoring."""
+    parsed_ka: int | None = None
+    if request_payload is not None and request_payload.get("keep_alive") is not None:
+        from .decisions import parse_keep_alive
+
+        parsed_ka = parse_keep_alive(request_payload.get("keep_alive"))
+    call_deadline = time.monotonic() + timeout_seconds
     if _is_native_d1_model(ollama_model):
         if request_payload is None:
             raise ValueError("native d1 System One requests require the typed request payload")
-        return _complete_ollama_d1_system_one(
-            upstream_url,
-            ollama_model,
-            request_payload,
-            timeout_seconds=timeout_seconds,
-            application=application,
-            function=function,
-            request_id=request_id,
-        )
+        with LOCAL_ADMISSION.slot(
+            upstream_url, ollama_model, keep_alive=parsed_ka, deadline=call_deadline
+        ) as admission_ticket:
+            rem = max(0.001, call_deadline - time.monotonic())
+            effective_timeout = min(timeout_seconds, rem) if admission_ticket.wait_seconds > 0 else timeout_seconds
+            return _complete_ollama_d1_system_one(
+                upstream_url,
+                ollama_model,
+                request_payload,
+                timeout_seconds=effective_timeout,
+                application=application,
+                function=function,
+                request_id=request_id,
+            )
     ctx = _CORRELATION_CONTEXT.get() or {}
     attempt_id = ctx.get("attempt_id") or f"att-{uuid.uuid4().hex[:12]}"
     proxy_request_id = ctx.get("proxy_request_id") or request_id or f"sysone-{uuid.uuid4().hex[:12]}"
@@ -343,19 +355,24 @@ def _complete_ollama_system_one(
     diagnostic: str | None = None
     seen_attempts = ctx.get("seen_attempts")
     try:
-        with urlopen(req, timeout=timeout_seconds) as resp:
-            try:
-                raw = read_bounded_body(
-                    resp,
-                    MAX_UPSTREAM_RESPONSE_BYTES,
-                    kind="response",
-                    deadline=time.monotonic() + timeout_seconds,
-                )
-            except ForwardResponseError as exc:
-                diagnostic = exc.code
-                if exc.code == "UPSTREAM_TIMEOUT":
-                    raise TimeoutError(str(exc)) from exc
-                raise
+        with LOCAL_ADMISSION.slot(
+            upstream_url, ollama_model, keep_alive=parsed_ka, deadline=call_deadline
+        ) as admission_ticket:
+            rem = max(0.001, call_deadline - time.monotonic())
+            effective_timeout = min(timeout_seconds, rem) if admission_ticket.wait_seconds > 0 else timeout_seconds
+            with urlopen(req, timeout=effective_timeout) as resp:
+                try:
+                    raw = read_bounded_body(
+                        resp,
+                        MAX_UPSTREAM_RESPONSE_BYTES,
+                        kind="response",
+                        deadline=call_deadline,
+                    )
+                except ForwardResponseError as exc:
+                    diagnostic = exc.code
+                    if exc.code == "UPSTREAM_TIMEOUT":
+                        raise TimeoutError(str(exc)) from exc
+                    raise
         data = json.loads(raw.decode("utf-8"))
         response = _ollama_system_one_response(data, ollama_model)
         status_label = "success"
@@ -1271,6 +1288,11 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             self._json(200, {**speech_capabilities(), **self._runtime_version_capabilities()})
             return
 
+        if path == "/v1/ai/residency":
+            alive = is_upstream_ollama_alive(self.ollama_upstream)
+            self._json(200, LOCAL_ADMISSION.snapshot(self.ollama_upstream, upstream_alive=alive))
+            return
+
         if path in {"", "/", "/health"}:
             from .cli_accounts import account_hub_status
 
@@ -1434,7 +1456,20 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         except DecisionError:
             self._error(503, "LOCAL_DECISION_UNAVAILABLE", "local decision model could not be loaded")
             return
-        self._json(200, result, extra_headers={"X-Subactor-Provider": "ollama"})
+        warmup_ticket = LOCAL_ADMISSION.acquire(
+            self.ollama_upstream,
+            str(result.get("model") or "d1:3b"),
+            keep_alive=result.get("keep_alive"),
+        )
+        residency_state = LOCAL_ADMISSION.release(warmup_ticket)
+        self._json(
+            200,
+            {**result, "residency_state": residency_state},
+            extra_headers={
+                "X-Subactor-Provider": "ollama",
+                "X-Subactor-Residency-State": residency_state,
+            },
+        )
 
     def _decide_attribution(self) -> tuple[str | None, str | None]:
         # SUB-02: a request without application headers is not attributed to heyasa/command.
@@ -1447,10 +1482,32 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         from .decisions import DecisionError, decide_legacy
 
         started = time.monotonic()
+        ka_kwargs = _keep_alive_kwargs(payload)
+        call_deadline = started + timeout
         try:
-            result = decide_legacy(dict(payload, model=clean_model), base_url=self.ollama_upstream,
-                                   timeout_seconds=timeout, application=app, function=func, request_id=req_id,
-                                   **_keep_alive_kwargs(payload))
+            with LOCAL_ADMISSION.slot(
+                self.ollama_upstream,
+                clean_model,
+                keep_alive=ka_kwargs.get("keep_alive"),
+                deadline=call_deadline,
+            ) as admission_ticket:
+                rem = max(0.001, call_deadline - time.monotonic())
+                effective_timeout = min(timeout, rem) if admission_ticket.wait_seconds > 0 else timeout
+                result = decide_legacy(
+                    dict(payload, model=clean_model),
+                    base_url=self.ollama_upstream,
+                    timeout_seconds=effective_timeout,
+                    application=app,
+                    function=func,
+                    request_id=req_id,
+                    **ka_kwargs,
+                )
+        except TimeoutError:
+            self._send_deadline_timeout(
+                message="local backend admission wait exceeded request deadline",
+                cancellation_state="not_dispatched",
+            )
+            return
         except ValueError:
             self._error(400, "INVALID_REQUEST", "Invalid offline decision request")
             return
@@ -1458,11 +1515,27 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             self._error(503, "OFFLINE_DECISION_UNAVAILABLE", "Local decision inference unavailable")
             return
         duration_ms = round((time.monotonic() - started) * 1000)
-        self._json(200, {**result, "schema": SYSTEM_ONE_RESPONSE_SCHEMA, "id": req_id,
-                         "requested_model": clean_model, "duration_ms": duration_ms}, extra_headers={
-                             "X-Subactor-Provider": "ollama", "X-Subactor-Model": result["model"],
-                             "X-Subactor-Duration-Ms": str(duration_ms),
-                         })
+        residency_state = "evicted" if admission_ticket.keep_alive == 0 else "loaded"
+        extra_headers = {
+            "X-Subactor-Provider": "ollama",
+            "X-Subactor-Model": result["model"],
+            "X-Subactor-Duration-Ms": str(duration_ms),
+            "X-Subactor-Residency-State": residency_state,
+        }
+        if admission_ticket.keep_alive is not None:
+            extra_headers["X-Subactor-Keep-Alive"] = str(admission_ticket.keep_alive)
+        self._json(
+            200,
+            {
+                **result,
+                "schema": SYSTEM_ONE_RESPONSE_SCHEMA,
+                "id": req_id,
+                "requested_model": clean_model,
+                "duration_ms": duration_ms,
+                "residency_state": residency_state,
+            },
+            extra_headers=extra_headers,
+        )
 
     def _decide_locally(
         self, upstream: str, clean_model: str, messages: list[dict[str, str]],
@@ -1800,6 +1873,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
     ) -> bool:
         try:
             effective_mode, offline = resolve_execution_mode(payload, load_policy_config().execution.execution_mode)
+            _keep_alive_kwargs(payload)
         except ValueError as exc:
             self._error(400, "INVALID_REQUEST", str(exc))
             return False
@@ -2289,7 +2363,45 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             attempt_id=attempt_id,
             auth_owner=getattr(self, "_auth_owner", None) or resolve_proxy_auth_owner(req_headers),
         )
+        admission_ticket = None
+        admission_failed = False
+        parsed_ka: int | None = None
+        if isinstance(payload, Mapping) and payload.get("keep_alive") is not None:
+            try:
+                from .decisions import parse_keep_alive
+
+                parsed_ka = parse_keep_alive(payload.get("keep_alive"))
+            except ValueError as exc:
+                self._error(400, "INVALID_REQUEST", str(exc))
+                return
+        track_admission = method == "POST" and path in FORWARD_USAGE_PATHS
+        forward_model = (
+            str(payload.get("model") or "unknown")
+            if isinstance(payload, Mapping)
+            else "unknown"
+        )
         try:
+            if track_admission:
+                try:
+                    admission_ticket = LOCAL_ADMISSION.acquire(
+                        self.ollama_upstream,
+                        forward_model,
+                        keep_alive=parsed_ka,
+                        deadline=attempt_deadline,
+                    )
+                except TimeoutError:
+                    admission_failed = True
+                    client_expired = deadline_governed or (deadline is not None and time.monotonic() >= deadline)
+                    diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else "UPSTREAM_TIMEOUT"
+                    self._record_forward(method, path, payload, started, 504, diag, b"", attempt_id=attempt_id)
+                    self._send_deadline_timeout(
+                        message="local backend admission wait exceeded request deadline",
+                        reason="client_deadline_exceeded" if client_expired else "upstream_timeout",
+                        cancellation_state="not_dispatched",
+                    )
+                    return
+                if admission_ticket.wait_seconds > 0:
+                    timeout = min(timeout, max(0.001, attempt_deadline - time.monotonic()))
             with urlopen(req, timeout=timeout) as resp:
                 body = read_bounded_body(
                     resp,
@@ -2306,12 +2418,19 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                         streaming=streaming,
                     )
                 self._record_forward(method, path, payload, started, resp.status, None, body, attempt_id=attempt_id)
+                residency_state = (
+                    LOCAL_ADMISSION.release(admission_ticket)
+                    if admission_ticket is not None
+                    else None
+                )
+                admission_ticket = None
                 try:
                     self.send_response(resp.status)
                     self._send_cors_headers()
                     skip_headers = {
                         "transfer-encoding", "content-length", "access-control-allow-origin",
                         "x-subactor-execution-policy", "x-subactor-applied-parameters",
+                        "x-subactor-residency-state", "x-subactor-keep-alive",
                         *{k.lower() for k in corr_headers},
                     }
                     for k, v in resp.headers.items():
@@ -2325,6 +2444,10 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     applied = isinstance(payload, Mapping) and isinstance(payload.get("options"), Mapping)
                     if applied and payload["options"]:
                         self.send_header("X-Subactor-Applied-Parameters", ",".join(sorted(payload["options"])))
+                    if residency_state is not None:
+                        self.send_header("X-Subactor-Residency-State", residency_state)
+                    if parsed_ka is not None:
+                        self.send_header("X-Subactor-Keep-Alive", str(parsed_ka))
                     for k, v in corr_headers.items():
                         self.send_header(k, v)
                     self.send_header("Content-Length", str(len(body)))
@@ -2334,6 +2457,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     self.close_connection = True
                     return
         except HTTPError as exc:
+            admission_failed = True
             try:
                 body = read_bounded_body(
                     exc,
@@ -2371,6 +2495,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
         except ForwardResponseError as err:
+            admission_failed = True
             client_expired = err.code == "UPSTREAM_TIMEOUT" and deadline_governed
             diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else err.code
             self._record_forward(method, path, payload, started, err.status, diag, b"", attempt_id=attempt_id)
@@ -2385,6 +2510,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             else:
                 self._error(err.status, err.code, str(err))
         except CompletionError as exc:
+            admission_failed = True
             self._record_forward(
                 method, path, payload, started, 500, getattr(exc, "diagnostic_code", None) or "COMPLETION_FAILED", b"",
                 attempt_id=attempt_id,
@@ -2392,6 +2518,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             if not self._handle_contract_error(exc):
                 self._error(500, "COMPLETION_FAILED", str(exc))
         except (TimeoutError, URLError) as exc:
+            admission_failed = True
             if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
                 client_expired = deadline_governed or (deadline is not None and time.monotonic() >= deadline)
                 diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else "UPSTREAM_TIMEOUT"
@@ -2408,6 +2535,9 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     method, path, payload, started, 502, "UPSTREAM_UNAVAILABLE", b"", attempt_id=attempt_id,
                 )
                 self._error(502, "UPSTREAM_UNAVAILABLE", f"failed to connect to upstream Ollama: {exc.reason}")
+        finally:
+            if admission_ticket is not None:
+                LOCAL_ADMISSION.release(admission_ticket, failed=admission_failed)
 
     def _record_forward(
         self,

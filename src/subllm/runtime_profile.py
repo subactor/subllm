@@ -74,6 +74,7 @@ PARAMETERS = {
         "repeat_penalty": [0, 4],
         "context_size": [128, 1048576],
         "stop": "string-list",
+        "keep_alive": [0, 300],
         "timeout": [0.1, 600],
     },
     "stt": {
@@ -483,6 +484,11 @@ class GatewayClient:
                 reserved_output_tokens=parameters.get("max_tokens", 0) if is_llm_role else 0,
             )
         if is_llm_role and protocol == "ollama":
+            keep_alive = (
+                validate_parameters("decision", {"keep_alive": payload["keep_alive"]})["keep_alive"]
+                if "keep_alive" in payload
+                else parameters.pop("keep_alive", None)
+            )
             names = {"max_tokens": "num_predict", "context_size": "num_ctx"}
             options = {names.get(name, name): value for name, value in parameters.items()}
             request = {
@@ -492,6 +498,8 @@ class GatewayClient:
                 "options": options,
                 "timeout": timeout,
             }
+            if keep_alive is not None:
+                request["keep_alive"] = keep_alive
             response_format = payload.get("response_format")
             if isinstance(response_format, dict):
                 kind = response_format.get("type")
@@ -510,6 +518,8 @@ class GatewayClient:
                     "completion_tokens": result.get("eval_count"),
                 },
             }
+        if is_llm_role and ("keep_alive" in parameters or "keep_alive" in payload):
+            raise ProfileError("Use the Ollama protocol for keep_alive residency control")
         if is_llm_role and set(parameters) & {"top_k", "context_size", "repeat_penalty"}:
             raise ProfileError("Use the Ollama protocol for native context/top-k/repetition controls")
         if is_decision_role:
