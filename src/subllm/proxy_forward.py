@@ -6,6 +6,8 @@ Pure functions without I/O; the proxy handler owns the actual HTTP forward.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -94,6 +96,76 @@ def parse_strict_json_object(raw: bytes | str, *, max_bytes: int = MAX_FORWARD_J
     if not isinstance(parsed, dict):
         raise ForwardJSONError("INVALID_JSON_OBJECT", "JSON request root must be an object")
     return parsed
+
+
+def validate_client_request_id(raw_value: Any) -> str | None:
+    """Validate optional ``X-Request-ID`` without returning unsafe header characters."""
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, str):
+        raise ForwardJSONError("INVALID_REQUEST", "invalid client_request_id header")
+    cleaned = raw_value.strip()
+    if not cleaned:
+        return None
+    if _CLIENT_REQUEST_ID_RE.fullmatch(cleaned) is None:
+        raise ForwardJSONError("INVALID_REQUEST", "invalid client_request_id header")
+    return cleaned
+
+
+def resolve_proxy_auth_owner(headers: Any, *, environ: Mapping[str, str] | None = None) -> str:
+    """Verified auth identity, strictly separate from caller-declared application/function."""
+    env = os.environ if environ is None else environ
+    expected = env.get("SUBLLM_PROXY_TOKEN", "")
+    if expected and headers is not None:
+        supplied = headers.get("Authorization") or ""
+        if hmac.compare_digest(supplied.encode("utf-8"), f"Bearer {expected}".encode()):
+            digest = hashlib.sha256(expected.encode("utf-8")).hexdigest()[:12]
+            return f"bearer:{digest}"
+    return "local-loopback"
+
+
+def forward_correlation_headers(
+    *,
+    client_request_id: str | None,
+    proxy_request_id: str,
+    attempt_id: str,
+    application: str | None = None,
+    function: str | None = None,
+) -> dict[str, str]:
+    """Build outbound upstream headers preserving correlation without leaking credentials."""
+    headers = {
+        "Content-Type": "application/json",
+        "X-Request-ID": client_request_id or proxy_request_id,
+        "X-Subactor-Proxy-Request-ID": proxy_request_id,
+        "X-Subactor-Attempt-ID": attempt_id,
+    }
+    if client_request_id:
+        headers["X-Subactor-Client-Request-ID"] = client_request_id
+    if application:
+        headers["X-Subactor-Application"] = application
+    if function:
+        headers["X-Subactor-Function"] = function
+    return headers
+
+
+def response_correlation_headers(
+    *,
+    client_request_id: str | None,
+    proxy_request_id: str | None,
+    attempt_id: str | None = None,
+    auth_owner: str | None = None,
+) -> dict[str, str]:
+    """Emit separated correlation and auth-owner headers on proxy HTTP responses."""
+    headers: dict[str, str] = {}
+    if client_request_id:
+        headers["X-Subactor-Client-Request-ID"] = client_request_id
+    if proxy_request_id:
+        headers["X-Subactor-Proxy-Request-ID"] = proxy_request_id
+    if attempt_id:
+        headers["X-Subactor-Attempt-ID"] = attempt_id
+    if auth_owner:
+        headers["X-Subactor-Auth-Owner"] = auth_owner
+    return headers
 
 
 def correlate_forward_telemetry(
