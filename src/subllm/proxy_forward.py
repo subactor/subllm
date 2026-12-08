@@ -265,20 +265,21 @@ def read_bounded_body(stream: Any, max_bytes: int, *, kind: str = "response") ->
         step = min(_READ_CHUNK_BYTES, max_bytes - total + 1)
         try:
             piece = stream.read(step)
+            zero_arg = False
         except TypeError:
             piece = stream.read()
-            if not isinstance(piece, (bytes, bytearray)):
-                raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", f"upstream {kind} is not bytes") from None
+            zero_arg = True
+        if not piece and not zero_arg:
+            break
+        if not isinstance(piece, (bytes, bytearray)):
+            raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", f"upstream {kind} is not bytes")
+        if zero_arg:
             if len(piece) > max_bytes:
                 raise ForwardResponseError(
                     "UPSTREAM_RESPONSE_TOO_LARGE",
                     f"upstream {kind} exceeds maximum byte limit",
                 )
             return bytes(piece)
-        if not piece:
-            break
-        if not isinstance(piece, (bytes, bytearray)):
-            raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", f"upstream {kind} is not bytes")
         total += len(piece)
         if total > max_bytes:
             raise ForwardResponseError(
