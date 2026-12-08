@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
 from threading import Lock
+from types import SimpleNamespace
 from typing import Any
 from urllib import request as urllib_request
 from urllib.error import HTTPError, URLError
@@ -40,7 +41,7 @@ from .errors import (
 from .health import order_with_last_resort, record_failure, record_success
 from .openrouter_routing import apply_parameters
 from .policy import MODELS, PROVIDERS, ROUTES
-from .policy_config import load_policy_config, resolve_attempt_timeout
+from .policy_config import is_local_only_route, load_policy_config, resolve_attempt_timeout
 from .provider_order import routing_provider_order
 from .proxy_decide import SYSTEM_ONE_REQUEST_SCHEMA as SYSTEM_ONE_REQUEST_SCHEMA
 from .proxy_decide import SYSTEM_ONE_RESPONSE_SCHEMA as SYSTEM_ONE_RESPONSE_SCHEMA
@@ -71,9 +72,12 @@ from .proxy_forward import (
 from .proxy_forward import (
     ForwardJSONError,
     ForwardResponseError,
+    LocalModelUnavailableError,
     freeze_forward_contract,
+    local_only_environ,
     parse_strict_json_object,
     read_bounded_body,
+    resolve_execution_mode,
     validate_forward_response,
 )
 from .proxy_forward import (
@@ -622,10 +626,15 @@ def _build_model_resolved_routes(
     app_url = app_spec.url if app_spec else "https://github.com/subactor/subllm"
 
     order = routing_provider_order(environ=environment)
+    local_only = runtime_policy.execution.execution_mode == "local_only"
     candidates: list[ResolvedRoute] = []
     for provider_id, provider_model in model_spec.providers.items():
         provider_spec = PROVIDERS.get(provider_id)
         if not provider_spec or (order is not None and provider_id not in order):
+            continue
+        if local_only and not is_local_only_route(
+            SimpleNamespace(provider=provider_id, transport=provider_spec.transport, api_base=provider_spec.api_base)
+        ):
             continue
         provider_policy = _enabled_provider_policy(runtime_policy, provider_id)
         if provider_policy is None:
@@ -706,15 +715,36 @@ def _complete_model_direct(
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise CompletionError('timeout_seconds must be finite and greater than zero')
     request_id = request_id or uuid.uuid4().hex
+    runtime_policy = load_policy_config(environ=environ)
+    local_only = runtime_policy.execution.execution_mode == "local_only"
     adaptive_policy = adaptive.policy(environ)
     if adaptive_policy and adaptive.requested_class(adaptive_policy, model_id) is not None:
+        if local_only:
+            raise LocalModelUnavailableError(
+                "adaptive routing is blocked in local_only execution_mode",
+                reason="local_only_blocked",
+                diagnostic_code="SUBLLM-LOCAL-ONLY-BLOCKED",
+            )
         return _complete_adaptive(adaptive_policy, model_id, messages, application, function, timeout_seconds,
                                   request_id, response_format, environ)
     routes = _build_model_resolved_routes(model_id, application, function, environ=environ)
     if not routes:
+        if local_only:
+            model_spec = MODELS.get(model_id)
+            if model_spec is not None and not model_spec.forbidden and model_spec.providers:
+                raise LocalModelUnavailableError(
+                    f"model {model_id!r} requires a non-local route blocked in local_only execution_mode",
+                    reason="local_only_blocked",
+                    diagnostic_code="SUBLLM-LOCAL-ONLY-BLOCKED",
+                )
+            raise LocalModelUnavailableError(
+                f"requested model {model_id!r} is unavailable in local_only execution_mode",
+                reason="local_model_unavailable",
+                diagnostic_code="SUBLLM-LOCAL-MODEL-UNAVAILABLE",
+            )
         raise CompletionError(f"no available provider with valid credentials for model '{model_id}'")
     routes = supported_routes(routes)
-    execution = load_policy_config(environ=environ).execution
+    execution = runtime_policy.execution
     routes = order_with_last_resort(routes) if execution.failover_enabled else routes[:1]
     if not routes:
         raise CompletionError(f"all providers cooling down for model '{model_id}'")
@@ -1002,6 +1032,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 "status": "ok",
                 "service": "subllm-proxy",
                 "version": _package_version(),
+                "execution_mode": load_policy_config().execution.execution_mode,
                 "upstream_ollama": is_upstream_ollama_alive(self.ollama_upstream, fresh=True),
             }
             hub_status = account_hub_status()
@@ -1057,6 +1088,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self._forward_contract = None
+        self._effective_execution_mode = load_policy_config().execution.execution_mode
+        self._offline_override = False
         if not self._local_host():
             self._error(421, "PROXY-001", "host is not a local bind")
             return
@@ -1293,6 +1326,46 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def _local_model_unavailable(self, message: str, *, reason: str) -> None:
+        self._json(
+            503,
+            {
+                "error": {
+                    "code": "LOCAL_MODEL_UNAVAILABLE",
+                    "message": message,
+                    "execution_mode": "local_only",
+                    "reason": reason,
+                }
+            },
+            extra_headers={"X-Subactor-Execution-Policy": "local_only"},
+        )
+
+    def _prepare_generative_execution(self, payload: Mapping[str, Any]) -> bool:
+        try:
+            effective_mode, offline = resolve_execution_mode(payload, load_policy_config().execution.execution_mode)
+        except ValueError as exc:
+            self._error(400, "INVALID_REQUEST", str(exc))
+            return False
+        self._effective_execution_mode = effective_mode
+        self._offline_override = effective_mode == "local_only" and offline
+        return True
+
+    def _reject_unavailable_local_model(self, clean_model: str) -> bool:
+        if getattr(self, "_effective_execution_mode", "standard") != "local_only":
+            return False
+        if not _is_unmanaged_local_ollama_model(clean_model):
+            return False
+        reason = (
+            "local_model_not_found"
+            if is_upstream_ollama_alive(self.ollama_upstream)
+            else "local_upstream_unavailable"
+        )
+        self._local_model_unavailable(
+            f"local model {clean_model!r} is unavailable in local_only execution_mode",
+            reason=reason,
+        )
+        return True
+
     def _complete_or_forward(self, clean_model: str, messages: Any, app: str | None, func: str | None,
                              timeout: float, req_id: str | None, payload: Mapping[str, Any],
                              forward_path: str) -> CompletionResponse | None:
@@ -1302,24 +1375,31 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             if self._handle_contract_error(exc):
                 return None
-            if not adaptive.policy() and is_upstream_ollama_alive(self.ollama_upstream):
+            if (getattr(self, "_effective_execution_mode", "standard") != "local_only"
+                    and not adaptive.policy()
+                    and is_upstream_ollama_alive(self.ollama_upstream)):
                 self._forward_upstream("POST", forward_path, payload)
                 return None
             self._error(500, "COMPLETION_FAILED", str(exc))
             return None
 
     @staticmethod
-    def _completion_headers(response: CompletionResponse, duration_ms: int, ticket: str | None) -> dict[str, str]:
+    def _completion_headers(response: CompletionResponse, duration_ms: int, ticket: str | None,
+                            *, execution_mode: str | None = None) -> dict[str, str]:
         headers = {
             "X-Subactor-Provider": response.provider,
             "X-Subactor-Model": response.model,
             "X-Subactor-Duration-Ms": str(duration_ms),
         }
+        if execution_mode:
+            headers["X-Subactor-Execution-Policy"] = execution_mode
         if ticket:
             headers["X-Subactor-Ticket"] = ticket
         return headers
 
     def _handle_openai_chat_completions_with_parameters(self, payload: Mapping[str, Any]) -> None:
+        if not self._prepare_generative_execution(payload):
+            return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
@@ -1334,6 +1414,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         created_ts = int(time.time())
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/v1/chat/completions", payload):
+            return
+        if self._reject_unavailable_local_model(clean_model):
             return
         if bool(payload.get("stream", False)):
             from .proxy_stream import serve_stream
@@ -1358,11 +1440,14 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 "finish_reason": response.finish_reason or "stop",
             }],
             "usage": _openai_usage(response.usage),
-        }, extra_headers=self._completion_headers(response, duration_ms, ticket))
+        }, extra_headers=self._completion_headers(response, duration_ms, ticket,
+                                                  execution_mode=self._effective_execution_mode))
 
 
     def _handle_ollama_chat(self, payload: Mapping[str, Any]) -> None:
         from .runtime_profile import ProfileError, ollama_parameter_scope
+        if not self._prepare_generative_execution(payload):
+            return
         options = payload.get("options", {})
         clean_model, _ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
         if not options:
@@ -1371,6 +1456,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 and is_upstream_ollama_alive(self.ollama_upstream)):
             self._forward_upstream("POST", "/api/chat", payload)
             return
+        if self._reject_unavailable_local_model(clean_model):
+            return
         try:
             with ollama_parameter_scope(options):
                 self._handle_ollama_chat_with_parameters(payload)
@@ -1378,6 +1465,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             self._error(400, "INVALID_REQUEST", str(error))
 
     def _handle_ollama_chat_with_parameters(self, payload: Mapping[str, Any]) -> None:
+        if not self._prepare_generative_execution(payload):
+            return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
@@ -1389,6 +1478,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/api/chat", payload):
+            return
+        if self._reject_unavailable_local_model(clean_model):
             return
         if stream:
             from .proxy_stream import serve_stream
@@ -1406,7 +1497,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             "created_at": now_iso,
             "message": {"role": "assistant", "content": response.content},
             **_ollama_done_fields(response, duration_ms),
-        }, extra_headers=self._completion_headers(response, duration_ms, ticket))
+        }, extra_headers=self._completion_headers(response, duration_ms, ticket,
+                                                  execution_mode=self._effective_execution_mode))
 
     def _stream_ollama_generate(self, response: CompletionResponse, now_iso: str, duration_ms: int,
                                 extra_headers: Mapping[str, str]) -> None:
@@ -1432,6 +1524,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def _handle_ollama_generate(self, payload: Mapping[str, Any]) -> None:
+        if not self._prepare_generative_execution(payload):
+            return
         clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
         prompt = str(payload.get("prompt") or "")
         system = str(payload.get("system") or "")
@@ -1443,6 +1537,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/api/generate", payload):
             return
+        if self._reject_unavailable_local_model(clean_model):
+            return
         t0 = time.monotonic()
         response = self._complete_or_forward(clean_model, messages, app, func, timeout, None, payload,
                                              "/api/generate")
@@ -1450,7 +1546,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
         duration_ms = round((time.monotonic() - t0) * 1000)
         _write_proxy_receipt(ticket, app or "subactor-proxy", func or "chat", clean_model, response, duration_ms)
-        extra_headers = self._completion_headers(response, duration_ms, ticket)
+        extra_headers = self._completion_headers(response, duration_ms, ticket,
+                                                 execution_mode=self._effective_execution_mode)
         if stream:
             self._stream_ollama_generate(response, now_iso, duration_ms, extra_headers)
             return
@@ -1504,12 +1601,16 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         effective_timeout = timeout
         active_contract = getattr(self, "_forward_contract", None)
         response_format = active_contract[0] if active_contract else payload.get("response_format")
+        effective_mode = (
+            getattr(self, "_effective_execution_mode", None) or load_policy_config().execution.execution_mode
+        )
+        extra_env = {"environ": local_only_environ()} if getattr(self, "_offline_override", False) else {}
 
-        adaptive_policy = adaptive.policy()
+        adaptive_policy = adaptive.policy(**extra_env)
         if adaptive_policy and adaptive.requested_class(adaptive_policy, clean_model) is not None:
             return _complete_model_direct(clean_model, messages, application=app or "subactor-proxy",
                 function=func or "chat", timeout_seconds=effective_timeout,
-                request_id=req_id, response_format=response_format)
+                request_id=req_id, response_format=response_format, **extra_env)
 
         # 1. Explicit auto-routed alias advertised by OQLLM/TellMesh
         if clean_model == "subllm/auto":
@@ -1523,6 +1624,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 timeout_seconds=effective_timeout,
                 request_id=req_id,
                 response_format=response_format,
+                **extra_env,
             )
 
         # 2. Direct application/function notation e.g. "koru-agent/queue-executor"
@@ -1536,6 +1638,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     timeout_seconds=effective_timeout,
                     request_id=req_id,
                     response_format=response_format,
+                    **extra_env,
                 )
 
         # 3. If app and func specified from headers and exists in ROUTES
@@ -1547,6 +1650,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 timeout_seconds=effective_timeout,
                 request_id=req_id,
                 response_format=response_format,
+                **extra_env,
             )
 
         # 4. Model is a known catalog model in MODELS (including slashed IDs like qwen/qwen3-coder-next)
@@ -1559,6 +1663,13 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 timeout_seconds=effective_timeout,
                 request_id=req_id,
                 response_format=response_format,
+                **extra_env,
+            )
+
+        if effective_mode == "local_only":
+            raise LocalModelUnavailableError(
+                f"local model {clean_model!r} is unavailable in local_only execution_mode",
+                reason="local_upstream_unavailable",
             )
 
         if adaptive_policy:
@@ -1566,7 +1677,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
         # 4. Fallback to default subactor-proxy/chat
         return complete("subactor-proxy", "chat", messages, timeout_seconds=effective_timeout, request_id=req_id,
-                        response_format=response_format)
+                        response_format=response_format, **extra_env)
 
     def _forward_upstream(self, method: str, path: str, payload: Any | None) -> None:
         url = f"{self.ollama_upstream.rstrip('/')}{path}"
@@ -1593,8 +1704,14 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 self.send_response(resp.status)
                 self._send_cors_headers()
                 for k, v in resp.headers.items():
-                    if k.lower() not in {"transfer-encoding", "content-length", "access-control-allow-origin"}:
+                    if k.lower() not in {"transfer-encoding", "content-length", "access-control-allow-origin",
+                                         "x-subactor-execution-policy"}:
                         self.send_header(k, v)
+                policy_mode = (
+                    getattr(self, "_effective_execution_mode", None)
+                    or load_policy_config().execution.execution_mode
+                )
+                self.send_header("X-Subactor-Execution-Policy", policy_mode)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -1709,6 +1826,18 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             self._error(500, "COMPLETION_FAILED", str(error))
         elif getattr(error, "diagnostic_code", None) == "SUBLLM-PARAMETERS-UNSUPPORTED":
             self._error(400, "INVALID_REQUEST", str(error))
+        elif isinstance(error, LocalModelUnavailableError) or getattr(error, "diagnostic_code", None) in {
+            "SUBLLM-LOCAL-MODEL-UNAVAILABLE",
+            "SUBLLM-LOCAL-ONLY-BLOCKED",
+        }:
+            reason = getattr(
+                error,
+                "reason",
+                "local_only_blocked"
+                if getattr(error, "diagnostic_code", None) == "SUBLLM-LOCAL-ONLY-BLOCKED"
+                else "local_model_unavailable",
+            )
+            self._local_model_unavailable(str(error), reason=reason)
         else:
             return False
         return True

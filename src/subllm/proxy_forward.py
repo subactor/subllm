@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -432,3 +433,34 @@ def validate_forward_response(
         raise
     except (ValueError, TypeError, RecursionError):
         raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream response is not valid JSON") from None
+
+
+class LocalModelUnavailableError(CompletionError):
+    """Requested local model or route cannot execute under local_only or offline policy."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = "local_model_unavailable",
+        diagnostic_code: str = "SUBLLM-LOCAL-MODEL-UNAVAILABLE",
+        execution_mode: str = "local_only",
+    ) -> None:
+        super().__init__(message, diagnostic_code=diagnostic_code)
+        self.reason = reason
+        self.execution_mode = execution_mode
+
+
+def resolve_execution_mode(payload: Any, policy_mode: str) -> tuple[str, bool]:
+    """Return ``(effective_execution_mode, offline_requested)``, rejecting non-boolean ``offline``."""
+    if isinstance(payload, Mapping) and "offline" in payload and type(payload["offline"]) is not bool:
+        raise ValueError("offline must be a boolean")
+    offline = bool(payload.get("offline", False)) if isinstance(payload, Mapping) else False
+    effective = "local_only" if (offline or policy_mode == "local_only") else "standard"
+    return effective, offline
+
+
+def local_only_environ(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return an environment mapping pinned to ``SUBLLM_EXECUTION_MODE=local_only``."""
+    base = os.environ if environ is None else environ
+    return {**base, "SUBLLM_EXECUTION_MODE": "local_only"}

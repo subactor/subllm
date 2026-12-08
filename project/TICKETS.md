@@ -244,7 +244,8 @@ Tickets for this system live here. Do not open wellmanifest tickets for SubLLM w
 | **ticket-270** | [`README.md`](./ticket-270/README.md) | - | - |  [`ai-antigravity.md`](./ticket-270/ai-antigravity.md) | - | - |
 | **ticket-271** | [`README.md`](./ticket-271/README.md) | - | - |  [`ai-antigravity.md`](./ticket-271/ai-antigravity.md) | - | - |
 | **ticket-272** | [`README.md`](./ticket-272/README.md) | - | - |  [`ai-antigravity.md`](./ticket-272/ai-antigravity.md) | - | - |
-| **ticket-273** | [`README.md`](./ticket-273/README.md) | - | - | - | - | - |
+| **ticket-273** | [`README.md`](./ticket-273/README.md) | - | - |  [`ai-antigravity.md`](./ticket-273/ai-antigravity.md) | - | - |
+| **ticket-274** | [`README.md`](./ticket-274/README.md) | - | - | - | - | - |
 <!-- AUTO:TICKET_INDEX:END -->
 
 | ticket-163 | Index-compatible cache dependency metadata (GitHub #20 continuation) | IN_PROGRESS / PUBLICATION | governance |
