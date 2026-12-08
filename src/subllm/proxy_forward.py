@@ -8,16 +8,38 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
+
+from .client_types import CompletionResponse, _RetryableAttemptError
+from .errors import (
+    QUALITY_VALIDATOR_ERROR_CODE,
+    CompletionError,
+    InvalidResponseContractError,
+)
+from .quality import ResponseValidator, validate_response
 
 UPSTREAM_FORWARD_TIMEOUT_DEFAULT = 120.0
 UPSTREAM_FORWARD_TIMEOUT_BOUNDS = (1.0, 900.0)
 FORWARD_USAGE_PATHS = frozenset({"/api/chat", "/api/generate", "/api/embed", "/v1/chat/completions",
                                  "/v1/completions", "/v1/embeddings"})
+CONTRACT_INFERENCE_PATHS = frozenset({"/v1/chat/completions", "/api/chat", "/api/generate"})
 _TRAILING_DOCUMENT_LIMIT = 4
 _CLIENT_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 MAX_FORWARD_JSON_BYTES = 1_048_576
+MAX_UPSTREAM_RESPONSE_BYTES = 10_000_000
+MAX_UPSTREAM_ERROR_BYTES = 262_144
+_READ_CHUNK_BYTES = 65_536
+_INCOMPLETE_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens", "content_filter"})
+
+
+class ForwardResponseError(ValueError):
+    """Typed HTTP error for oversized, malformed, or contract-failing upstream replies."""
+
+    def __init__(self, code: str, message: str, *, status: int = 502):
+        super().__init__(message)
+        self.code = code
+        self.status = status
 
 
 class ForwardJSONError(ValueError):
@@ -168,3 +190,244 @@ def _usage_from_document(path: str, document: Any) -> dict[str, int] | None:
 
 def _non_negative_counts(pairs: Iterable[tuple[str, Any]]) -> dict[str, int]:
     return {key: value for key, value in pairs if type(value) is int and value >= 0}
+
+
+def _reject_nonfinite(_token: str) -> None:
+    raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "nonfinite JSON constant in upstream response")
+
+
+def _unique_response_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "duplicate JSON property in upstream response")
+        result[key] = value
+    return result
+
+
+def _strict_response_json(raw: bytes | str) -> Any:
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    return json.loads(
+        text,
+        object_pairs_hook=_unique_response_pairs,
+        parse_constant=_reject_nonfinite,
+    )
+
+
+def freeze_forward_contract(
+    payload: Mapping[str, Any],
+    *,
+    gate_fn: Callable[[Mapping[str, Any] | None, ResponseValidator | None], ResponseValidator | None],
+) -> tuple[Mapping[str, Any] | None, ResponseValidator | None]:
+    """Normalize and freeze OpenAI ``response_format`` and Ollama ``format`` before dispatch."""
+    response_format = payload.get("response_format")
+    validator = gate_fn(response_format, None)
+    native_format = payload.get("format")
+    if native_format is None:
+        return response_format, validator
+    if native_format == "json":
+        native_contract: dict[str, Any] = {"type": "json_object"}
+    elif isinstance(native_format, Mapping):
+        native_contract = {"type": "json_schema", "json_schema": {"schema": native_format}}
+    else:
+        raise InvalidResponseContractError(
+            "format must be 'json' or a JSON Schema object",
+            diagnostic_code=QUALITY_VALIDATOR_ERROR_CODE,
+        )
+    if response_format is not None and response_format.get("type") == "text":
+        raise InvalidResponseContractError(
+            "conflicting response_format and format",
+            diagnostic_code=QUALITY_VALIDATOR_ERROR_CODE,
+        )
+    validator = gate_fn(native_contract, validator)
+    return (native_contract if response_format is None else response_format), validator
+
+
+def read_bounded_body(stream: Any, max_bytes: int, *, kind: str = "response") -> bytes:
+    """Read upstream HTTP body incrementally up to ``max_bytes`` without full over-allocation."""
+    if max_bytes < 1:
+        raise ValueError("max_bytes must be positive")
+    headers = getattr(stream, "headers", None)
+    raw_length = headers.get("Content-Length") if hasattr(headers, "get") else None
+    if raw_length is not None:
+        try:
+            declared = int(raw_length)
+        except (TypeError, ValueError):
+            declared = -1
+        if declared > max_bytes:
+            raise ForwardResponseError(
+                "UPSTREAM_RESPONSE_TOO_LARGE",
+                f"upstream {kind} exceeds maximum byte limit",
+            )
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        step = min(_READ_CHUNK_BYTES, max_bytes - total + 1)
+        try:
+            piece = stream.read(step)
+        except TypeError:
+            piece = stream.read()
+            if not isinstance(piece, (bytes, bytearray)):
+                raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", f"upstream {kind} is not bytes") from None
+            if len(piece) > max_bytes:
+                raise ForwardResponseError(
+                    "UPSTREAM_RESPONSE_TOO_LARGE",
+                    f"upstream {kind} exceeds maximum byte limit",
+                )
+            return bytes(piece)
+        if not piece:
+            break
+        if not isinstance(piece, (bytes, bytearray)):
+            raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", f"upstream {kind} is not bytes")
+        total += len(piece)
+        if total > max_bytes:
+            raise ForwardResponseError(
+                "UPSTREAM_RESPONSE_TOO_LARGE",
+                f"upstream {kind} exceeds maximum byte limit",
+            )
+        chunks.append(bytes(piece))
+    return b"".join(chunks)
+
+
+def _extract_nonstream_completion(path: str, doc: dict[str, Any]) -> CompletionResponse:
+    model = str(doc.get("model") or "")
+    if path == "/v1/chat/completions":
+        choices = doc.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream response lacks choices")
+        choice = choices[0]
+        finish_reason = choice.get("finish_reason")
+        if finish_reason in _INCOMPLETE_FINISH_REASONS:
+            raise ForwardResponseError("RESPONSE_INCOMPLETE", "upstream inference response did not complete")
+        message = choice.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream choice lacks string content")
+        return CompletionResponse(
+            content=content, provider="ollama", model=model,
+            finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        )
+    if doc.get("done") is False:
+        raise ForwardResponseError("RESPONSE_INCOMPLETE", "upstream inference response did not finish")
+    done_reason = doc.get("done_reason")
+    if done_reason in _INCOMPLETE_FINISH_REASONS:
+        raise ForwardResponseError("RESPONSE_INCOMPLETE", "upstream inference response did not complete")
+    if path == "/api/chat":
+        message = doc.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+    else:
+        content = doc.get("response")
+    if not isinstance(content, str):
+        raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream response lacks string content")
+    return CompletionResponse(
+        content=content, provider="ollama", model=model,
+        finish_reason=done_reason if isinstance(done_reason, str) else None,
+    )
+
+
+def _extract_stream_completion(path: str, body: bytes) -> CompletionResponse:
+    text = body.decode("utf-8")
+    parts: list[str] = []
+    model = ""
+    finish_reason: str | None = None
+    completed = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            line = line[5:].strip()
+            if not line:
+                continue
+            if line == "[DONE]":
+                completed = True
+                break
+        frame = _strict_response_json(line)
+        if not isinstance(frame, dict):
+            raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream stream frame must be an object")
+        if isinstance(frame.get("model"), str) and frame["model"]:
+            model = frame["model"]
+        if path == "/v1/chat/completions":
+            choices = frame.get("choices")
+            if isinstance(choices, list) and choices:
+                if not isinstance(choices[0], dict):
+                    raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream stream choice is invalid")
+                choice = choices[0]
+                fr = choice.get("finish_reason")
+                if fr is not None:
+                    if fr in _INCOMPLETE_FINISH_REASONS:
+                        raise ForwardResponseError("RESPONSE_INCOMPLETE", "upstream stream response truncated")
+                    if isinstance(fr, str):
+                        finish_reason = fr
+                        completed = True
+                for key in ("delta", "message"):
+                    msg = choice.get(key)
+                    if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                        parts.append(msg["content"])
+        else:
+            if path == "/api/chat":
+                msg = frame.get("message")
+                if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                    parts.append(msg["content"])
+            elif isinstance(frame.get("response"), str):
+                parts.append(frame["response"])
+            dr = frame.get("done_reason")
+            if dr in _INCOMPLETE_FINISH_REASONS:
+                raise ForwardResponseError("RESPONSE_INCOMPLETE", "upstream stream response truncated")
+            if isinstance(dr, str):
+                finish_reason = dr
+            if frame.get("done") is True:
+                completed = True
+    if not completed:
+        raise ForwardResponseError("RESPONSE_INCOMPLETE", "upstream inference stream ended incomplete")
+    return CompletionResponse(content="".join(parts), provider="ollama", model=model, finish_reason=finish_reason)
+
+
+def validate_forward_response(
+    path: str,
+    body: bytes,
+    *,
+    response_format: Mapping[str, Any] | None,
+    validator: ResponseValidator | None,
+    streaming: bool = False,
+) -> None:
+    """Validate buffered upstream inference response against frozen contract; never leak content."""
+    if path not in CONTRACT_INFERENCE_PATHS or (response_format is None and validator is None):
+        return
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream response is not valid UTF-8") from exc
+    stripped = text.strip()
+    if not stripped:
+        raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream response is empty")
+    try:
+        if not streaming and not stripped.startswith("data:"):
+            try:
+                doc = _strict_response_json(stripped)
+            except ForwardResponseError as exc:
+                if "valid JSON" not in str(exc):
+                    raise
+                doc = None
+            except (ValueError, TypeError, RecursionError):
+                doc = None
+            if doc is not None:
+                if not isinstance(doc, dict):
+                    raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream response must be a JSON object")
+                completion = _extract_nonstream_completion(path, doc)
+            else:
+                completion = _extract_stream_completion(path, body)
+        else:
+            completion = _extract_stream_completion(path, body)
+        fmt_type = (response_format or {}).get("type")
+        if fmt_type in {"json_object", "json_schema"}:
+            _strict_response_json(completion.content)
+        validate_response(completion, response_format, validator)
+    except ForwardResponseError:
+        raise
+    except _RetryableAttemptError as exc:
+        raise ForwardResponseError("RESPONSE_QUALITY_REJECTED", str(exc)) from None
+    except CompletionError:
+        raise
+    except (ValueError, TypeError, RecursionError):
+        raise ForwardResponseError("INVALID_UPSTREAM_RESPONSE", "upstream response is not valid JSON") from None

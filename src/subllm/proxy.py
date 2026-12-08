@@ -57,6 +57,12 @@ from .proxy_forward import (
     FORWARD_USAGE_PATHS as FORWARD_USAGE_PATHS,
 )
 from .proxy_forward import (
+    MAX_UPSTREAM_ERROR_BYTES as MAX_UPSTREAM_ERROR_BYTES,
+)
+from .proxy_forward import (
+    MAX_UPSTREAM_RESPONSE_BYTES as MAX_UPSTREAM_RESPONSE_BYTES,
+)
+from .proxy_forward import (
     UPSTREAM_FORWARD_TIMEOUT_BOUNDS as UPSTREAM_FORWARD_TIMEOUT_BOUNDS,
 )
 from .proxy_forward import (
@@ -64,7 +70,11 @@ from .proxy_forward import (
 )
 from .proxy_forward import (
     ForwardJSONError,
+    ForwardResponseError,
+    freeze_forward_contract,
     parse_strict_json_object,
+    read_bounded_body,
+    validate_forward_response,
 )
 from .proxy_forward import (
     forward_usage_counts as forward_usage_counts,
@@ -1038,7 +1048,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
     def _schema_gate_rejects(self, payload: Any) -> bool:
         try:
-            declared_schema_gate(payload.get("response_format"), None)
+            self._forward_contract = freeze_forward_contract(payload, gate_fn=declared_schema_gate)
         except CompletionError as exc:
             if not self._handle_contract_error(exc):
                 self._error(500, "COMPLETION_FAILED", str(exc))
@@ -1046,6 +1056,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         return False
 
     def do_POST(self) -> None:
+        self._forward_contract = None
         if not self._local_host():
             self._error(421, "PROXY-001", "host is not a local bind")
             return
@@ -1491,7 +1502,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
     ) -> CompletionResponse:
         require_route_bearer(getattr(self, "headers", None))
         effective_timeout = timeout
-        response_format = payload.get("response_format")
+        active_contract = getattr(self, "_forward_contract", None)
+        response_format = active_contract[0] if active_contract else payload.get("response_format")
 
         adaptive_policy = adaptive.policy()
         if adaptive_policy and adaptive.requested_class(adaptive_policy, clean_model) is not None:
@@ -1563,9 +1575,20 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         req = Request(url, data=data, headers=headers, method=method)
         timeout = upstream_forward_timeout(payload)
         started = time.monotonic()
+        contract = getattr(self, "_forward_contract", None)
+        response_format, validator = contract if contract else (None, None)
+        streaming = isinstance(payload, Mapping) and bool(payload.get("stream", False))
         try:
             with urlopen(req, timeout=timeout) as resp:
-                body = resp.read()
+                body = read_bounded_body(resp, MAX_UPSTREAM_RESPONSE_BYTES, kind="response")
+                if method == "POST" and 200 <= resp.status < 300:
+                    validate_forward_response(
+                        path,
+                        body,
+                        response_format=response_format,
+                        validator=validator,
+                        streaming=streaming,
+                    )
                 self._record_forward(method, path, payload, started, resp.status, None, body)
                 self.send_response(resp.status)
                 self._send_cors_headers()
@@ -1576,7 +1599,12 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
         except HTTPError as exc:
-            body = exc.read()
+            try:
+                body = read_bounded_body(exc, MAX_UPSTREAM_ERROR_BYTES, kind="error response")
+            except ForwardResponseError as err:
+                self._record_forward(method, path, payload, started, err.status, err.code, b"")
+                self._error(err.status, err.code, str(err))
+                return
             self._record_forward(method, path, payload, started, exc.code, f"HTTP_{exc.code}", b"")
             self.send_response(exc.code)
             self._send_cors_headers()
@@ -1584,6 +1612,15 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        except ForwardResponseError as err:
+            self._record_forward(method, path, payload, started, err.status, err.code, b"")
+            self._error(err.status, err.code, str(err))
+        except CompletionError as exc:
+            self._record_forward(
+                method, path, payload, started, 500, getattr(exc, "diagnostic_code", None) or "COMPLETION_FAILED", b""
+            )
+            if not self._handle_contract_error(exc):
+                self._error(500, "COMPLETION_FAILED", str(exc))
         except (TimeoutError, URLError) as exc:
             if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
                 self._record_forward(method, path, payload, started, 504, "UPSTREAM_TIMEOUT", b"")
