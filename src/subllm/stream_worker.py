@@ -29,6 +29,9 @@ def request(source, transport):
     if "max_tokens" in source:
         parameters["max_tokens"] = source["max_tokens"]
     if transport == "openai-compatible":
+        if openai_worker.has_native_ollama_controls(source):
+            body = openai_worker.ollama_native_body(source, stream=True)
+            return openai_worker.http_request(source, body)
         body = openai_worker.request_body(source)
         if body.get("n", 1) != 1:
             raise CompletionError("stream requires one completion")
@@ -50,6 +53,46 @@ def request(source, transport):
                    headers={"Content-Type": "application/json", **headers}, method="POST")
 
 
+def _stream_ollama_ndjson(response, state):
+    emit("provider_event", native_type="opened")
+    for raw_line in response:
+        line = raw_line.decode("utf-8").strip()
+        if not line:
+            continue
+        frame = json.loads(line)
+        if not isinstance(frame, dict):
+            raise ValueError("Ollama stream frame must be an object")
+        msg = frame.get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"]:
+            state.text.append(msg["content"])
+            emit("text_delta", text=msg["content"])
+        if isinstance(frame.get("done_reason"), str) and frame["done_reason"]:
+            state.finish_reason = frame["done_reason"]
+        if frame.get("done") is True:
+            state.done = True
+            state.finish_reason = state.finish_reason or "stop"
+            prompt = frame.get("prompt_eval_count")
+            eval_count = frame.get("eval_count")
+            usage = {}
+            if type(prompt) is int and prompt >= 0:
+                usage["input_tokens"] = prompt
+                usage["prompt_tokens"] = prompt
+            if type(eval_count) is int and eval_count >= 0:
+                usage["output_tokens"] = eval_count
+                usage["completion_tokens"] = eval_count
+            if type(prompt) is int and type(eval_count) is int and prompt >= 0 and eval_count >= 0:
+                usage["total_tokens"] = prompt + eval_count
+            if usage:
+                state.usage = usage
+                state.final_usage = True
+                emit("usage", data=json.dumps({"usage": state.usage, "final": True}))
+            break
+        emit("provider_event", native_type="message")
+    result = state.finish()
+    result.pop("content")
+    emit("result", data=json.dumps(result, ensure_ascii=True))
+
+
 def main():
     from .worker_lifetime import install_owner_guard
     install_owner_guard()
@@ -62,10 +105,17 @@ def main():
         source = openai_worker._request(json.loads(encoded), transports=TRANSPORTS,
                                        schema="subllm.stream-worker-request/v1")
         transport = PROVIDERS[source["provider"]].transport
+        native_ollama = transport == "openai-compatible" and openai_worker.has_native_ollama_controls(source)
         state = NativeStream(transport, bounded="max_tokens" in source)
         wire = request(source, transport)
         with open_request(wire, timeout=source["timeout_seconds"]) as response:
-            if response.headers.get_content_type() != "text/event-stream":
+            ctype = response.headers.get_content_type()
+            if native_ollama:
+                if ctype not in {"application/x-ndjson", "application/json"}:
+                    raise ValueError("Ollama stream did not return NDJSON")
+                _stream_ollama_ndjson(response, state)
+                return 0
+            if ctype != "text/event-stream":
                 raise ValueError("provider did not return SSE")
             emit("provider_event", native_type="opened")
             for event, identity, data in sse_events(response):

@@ -584,7 +584,7 @@ def request_parameters_active():
 
 
 @contextlib.contextmanager
-def ollama_parameter_scope(options):
+def ollama_parameter_scope(options, *, allow_native_controls: bool = False):
     if not isinstance(options, dict):
         raise ProfileError("Ollama options must be a JSON object")
     aliases = {"num_predict": "max_tokens", "num_ctx": "context_size"}
@@ -593,7 +593,7 @@ def ollama_parameter_scope(options):
         raise ProfileError("Unsupported options for a policy-routed model; use a native Ollama model")
     from .policy_config import load_policy_config
 
-    if load_policy_config().execution.execution_mode == "local_only":
+    if allow_native_controls or load_policy_config().execution.execution_mode == "local_only":
         validated = validate_parameters("llm", values)
         with _bind_request_parameters(validated):
             yield
@@ -605,6 +605,27 @@ def ollama_parameter_scope(options):
 _OPENAI_SAMPLING_PARAMETERS = frozenset(
     {"temperature", "top_p", "max_tokens", "seed", "presence_penalty", "frequency_penalty", "stop"}
 )
+_OLLAMA_NATIVE_PARAMETERS = frozenset({"context_size", "top_k", "repeat_penalty"})
+_OLLAMA_NATIVE_PROVIDERS = frozenset({"ollama", "minis"})
+
+
+def applied_request_parameters():
+    """Return a copy of the currently active request parameter overrides."""
+    return dict(_REQUEST_PARAMETERS.get() or {})
+
+
+def _supported_parameters_for_route(route):
+    from .cli_common import CLI_EXECUTABLES
+
+    if route.transport in CLI_EXECUTABLES:
+        return _OPENAI_SAMPLING_PARAMETERS
+    if route.provider in _OLLAMA_NATIVE_PROVIDERS and route.transport in {"ollama", "openai-compatible"}:
+        return _OPENAI_SAMPLING_PARAMETERS | _OLLAMA_NATIVE_PARAMETERS
+    if route.transport == "openai-compatible":
+        return _OPENAI_SAMPLING_PARAMETERS
+    if route.transport in {"anthropic", "gemini-sdk"}:
+        return {"temperature", "top_p", "max_tokens"}
+    return set()
 
 
 def apply_request_parameters(route):
@@ -613,29 +634,18 @@ def apply_request_parameters(route):
         return route
     from .cli_common import CLI_EXECUTABLES
 
-    if route.transport in CLI_EXECUTABLES:
-        if set(values) - _OPENAI_SAMPLING_PARAMETERS:
-            from .errors import CompletionError
-
-            raise CompletionError(
-                "Selected transport does not support the requested model parameters",
-                diagnostic_code="SUBLLM-PARAMETERS-UNSUPPORTED",
-            )
-        return route
-    supported = (
-        _OPENAI_SAMPLING_PARAMETERS
-        if route.transport == "openai-compatible"
-        else {"temperature", "top_p", "max_tokens"}
-        if route.transport in {"anthropic", "gemini-sdk"}
-        else set()
-    )
-    if set(values) - supported:
+    supported = _supported_parameters_for_route(route)
+    unsupported = sorted(set(values) - supported)
+    if unsupported:
         from .errors import CompletionError
 
+        names = ", ".join(unsupported)
         raise CompletionError(
-            "Selected transport does not support the requested model parameters",
+            f"Provider {route.provider!r} transport {route.transport!r} does not support parameters: {names}",
             diagnostic_code="SUBLLM-PARAMETERS-UNSUPPORTED",
         )
+    if route.transport in CLI_EXECUTABLES:
+        return route
     parameters = {**route.model_parameters, **values}
     ceiling = route.model_parameters.get("max_tokens")
     if ceiling is not None and "max_tokens" in values:
