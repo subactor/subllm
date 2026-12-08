@@ -75,6 +75,8 @@ from .proxy_forward import (
     ForwardResponseError,
     LocalModelUnavailableError,
     compute_forward_attempt_timeout,
+    correlate_forward_telemetry,
+    forward_correlation_headers,
     freeze_forward_contract,
     local_only_environ,
     parse_requested_timeout,
@@ -82,6 +84,9 @@ from .proxy_forward import (
     read_bounded_body,
     remaining_deadline_budget,
     resolve_execution_mode,
+    resolve_proxy_auth_owner,
+    response_correlation_headers,
+    validate_client_request_id,
     validate_forward_response,
 )
 from .proxy_forward import (
@@ -254,17 +259,34 @@ def _ollama_system_one_body(ollama_model: str, messages: Sequence[Mapping[str, A
     return body
 
 
+_CORRELATION_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar("_CORRELATION_CONTEXT", default=None)
+
+
+def _safe_record_attempt(**kwargs: Any) -> bool:
+    """Collector errors must never abort completed inference or trigger fallback retries."""
+    try:
+        return bool(record_attempt(**kwargs))
+    except Exception:
+        return False
+
+
 def _ollama_system_one_response(data: Any, ollama_model: str) -> CompletionResponse:
     is_map = isinstance(data, Mapping)
     msg = data.get("message") if is_map else {}
     content = str(msg.get("content") or "") if isinstance(msg, Mapping) else ""
-    prompt_tokens = int(data.get("prompt_eval_count") or 0) if is_map else 0
-    eval_tokens = int(data.get("eval_count") or 0) if is_map else 0
+    usage: dict[str, int] = {}
+    if is_map:
+        raw_in = data.get("prompt_eval_count")
+        raw_out = data.get("eval_count")
+        if type(raw_in) is int and raw_in >= 0:
+            usage["input_tokens"] = raw_in
+        if type(raw_out) is int and raw_out >= 0:
+            usage["output_tokens"] = raw_out
     return CompletionResponse(
         content=content,
         provider="ollama",
         model=str(data.get("model") or ollama_model),
-        usage={"input_tokens": prompt_tokens, "output_tokens": eval_tokens},
+        usage=usage,
         finish_reason=str(data.get("done_reason") or "stop"),
     )
 
@@ -294,27 +316,94 @@ def _complete_ollama_system_one(
             function=function,
             request_id=request_id,
         )
+    ctx = _CORRELATION_CONTEXT.get() or {}
+    attempt_id = ctx.get("attempt_id") or f"att-{uuid.uuid4().hex[:12]}"
+    proxy_request_id = ctx.get("proxy_request_id") or request_id or f"sysone-{uuid.uuid4().hex[:12]}"
+    client_request_id = ctx.get("client_request_id")
+    headers = {
+        **forward_correlation_headers(
+            client_request_id=client_request_id,
+            proxy_request_id=proxy_request_id,
+            attempt_id=attempt_id,
+            application=application,
+            function=function,
+        ),
+        "User-Agent": "subllm-proxy",
+    }
     body = _ollama_system_one_body(ollama_model, messages, temperature, request_payload)
     req = Request(
         f"{upstream_url.rstrip('/')}/api/chat",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "subllm-proxy"},
+        headers=headers,
         method="POST",
     )
-    with urlopen(req, timeout=timeout_seconds) as resp:
+    started = time.monotonic()
+    recorded_usage: dict[str, Any] = {}
+    status_label = "error"
+    diagnostic: str | None = None
+    seen_attempts = ctx.get("seen_attempts")
+    try:
+        with urlopen(req, timeout=timeout_seconds) as resp:
+            try:
+                raw = read_bounded_body(
+                    resp,
+                    MAX_UPSTREAM_RESPONSE_BYTES,
+                    kind="response",
+                    deadline=time.monotonic() + timeout_seconds,
+                )
+            except ForwardResponseError as exc:
+                diagnostic = exc.code
+                if exc.code == "UPSTREAM_TIMEOUT":
+                    raise TimeoutError(str(exc)) from exc
+                raise
+        data = json.loads(raw.decode("utf-8"))
+        response = _ollama_system_one_response(data, ollama_model)
+        status_label = "success"
+        if "input_tokens" in response.usage or "output_tokens" in response.usage:
+            recorded_usage = dict(response.usage)
+        return response
+    except HTTPError as exc:
+        diagnostic = f"HTTP_{exc.code}"
+        raise
+    except TimeoutError:
+        diagnostic = diagnostic or "UPSTREAM_TIMEOUT"
+        raise
+    except URLError as exc:
+        timeout_reason = isinstance(getattr(exc, "reason", None), TimeoutError)
+        diagnostic = "UPSTREAM_TIMEOUT" if timeout_reason else "UPSTREAM_UNAVAILABLE"
+        raise
+    except Exception as exc:
+        diagnostic = diagnostic or type(exc).__name__
+        raise
+    finally:
+        telemetry = None
         try:
-            raw = read_bounded_body(
-                resp,
-                MAX_UPSTREAM_RESPONSE_BYTES,
-                kind="response",
-                deadline=time.monotonic() + timeout_seconds,
+            telemetry = correlate_forward_telemetry(
+                "/api/chat",
+                b"",
+                client_request_id=client_request_id,
+                proxy_request_id=proxy_request_id,
+                attempt_id=attempt_id,
+                auth_owner=ctx.get("auth_owner") or "local-loopback",
+                application=application,
+                function=function,
+                seen_attempts=seen_attempts,
             )
-        except ForwardResponseError as exc:
-            if exc.code == "UPSTREAM_TIMEOUT":
-                raise TimeoutError(str(exc)) from exc
-            raise
-    data = json.loads(raw.decode("utf-8"))
-    return _ollama_system_one_response(data, ollama_model)
+        except Exception:
+            telemetry = {"attempt_id": attempt_id}
+        if telemetry is not None:
+            _safe_record_attempt(
+                request_id=client_request_id or proxy_request_id,
+                application=application,
+                function=function,
+                provider="ollama",
+                model=ollama_model,
+                status=status_label,
+                diagnostic_code=diagnostic,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                usage=recorded_usage if status_label == "success" else {},
+                event_key=attempt_id,
+            )
 
 
 class _NativeDecisionResponse(CompletionResponse):
@@ -825,6 +914,11 @@ def _write_proxy_receipt(
     model: str,
     response: CompletionResponse,
     duration_ms: int,
+    *,
+    client_request_id: str | None = None,
+    proxy_request_id: str | None = None,
+    attempt_id: str | None = None,
+    auth_owner: str | None = None,
 ) -> None:
     """Persist an execution receipt when a ticket is indicated."""
     if not ticket:
@@ -838,12 +932,17 @@ def _write_proxy_receipt(
             "schema": "subllm.proxy-receipt/v1",
             "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
             "ticket": ticket,
+            "client_request_id": client_request_id,
+            "proxy_request_id": proxy_request_id,
+            "attempt_id": attempt_id,
+            "auth_owner": auth_owner,
             "application": application,
             "function": function,
             "requested_model": model,
             "provider": response.provider,
             "wire_model": response.model,
             "usage": dict(response.usage),
+            "usage_known": bool(response.usage),
             "duration_ms": duration_ms,
             "finish_reason": response.finish_reason,
             "status": "SUCCESS",
@@ -997,7 +1096,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         self.send_header(
             "Access-Control-Allow-Headers",
             "Authorization, Content-Type, Cache-Control, Pragma, X-Ticket, X-Subactor-Ticket, "
-            "X-Application, X-Subactor-Application, X-Function, X-Subactor-Function, X-Request-ID",
+            "X-Application, X-Subactor-Application, X-Function, X-Subactor-Function, X-Request-ID, "
+            "X-Subactor-Client-Request-ID, X-Subactor-Proxy-Request-ID, X-Subactor-Attempt-ID",
         )
         self.send_header("Access-Control-Max-Age", "86400")
 
@@ -1041,8 +1141,29 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         self._json(200, {"models": [_ollama_tag_entry(m, now_iso) for m in models]})
 
+    def _init_request_correlation(self) -> bool:
+        headers = getattr(self, "headers", None)
+        raw_client_id = headers.get("X-Request-ID") if headers is not None else None
+        try:
+            self._client_request_id: str | None = validate_client_request_id(raw_client_id)
+        except ForwardJSONError as exc:
+            self._client_request_id = None
+            self._proxy_request_id = f"req-{uuid.uuid4().hex[:12]}"
+            self._auth_owner = resolve_proxy_auth_owner(headers)
+            self._last_attempt_id = None
+            self._seen_telemetry_attempts: set[str] = set()
+            self._error(exc.status, exc.code, str(exc))
+            return False
+        self._proxy_request_id = f"req-{uuid.uuid4().hex[:12]}"
+        self._auth_owner = resolve_proxy_auth_owner(headers)
+        self._last_attempt_id = None
+        self._seen_telemetry_attempts = set()
+        return True
+
     def do_GET(self) -> None:
         self._init_request_deadline()
+        if not self._init_request_correlation():
+            return
         if not self._local_host():
             self._error(421, "PROXY-001", "host is not a local bind")
             return
@@ -1172,6 +1293,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         self._effective_execution_mode = load_policy_config().execution.execution_mode
         self._offline_override = False
         self._init_request_deadline()
+        if not self._init_request_correlation():
+            return
         if not self._local_host():
             self._error(421, "PROXY-001", "host is not a local bind")
             return
@@ -1279,6 +1402,15 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                         status=504,
                     )
                 attempt_timeout = min(local_cap, remaining)
+            attempt_id = f"att-{uuid.uuid4().hex[:12]}"
+            self._last_attempt_id = attempt_id
+            corr_token = _CORRELATION_CONTEXT.set({
+                "client_request_id": getattr(self, "_client_request_id", None),
+                "proxy_request_id": req_id,
+                "attempt_id": attempt_id,
+                "auth_owner": getattr(self, "_auth_owner", "local-loopback"),
+                "seen_attempts": getattr(self, "_seen_telemetry_attempts", None),
+            })
             try:
                 return _complete_ollama_system_one(
                     upstream, local_model, messages, temperature=request.temperature,
@@ -1287,6 +1419,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 ), None
             except Exception as exc:
                 last_error = exc
+            finally:
+                _CORRELATION_CONTEXT.reset(corr_token)
         if not (local_model and _is_d1(local_model)):
             return None, last_error
         if deadline is not None:
@@ -1315,12 +1449,25 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             fallback_timeout = min(local_cap, remaining)
         else:
             fallback_timeout = local_cap
+        attempt_id = f"att-{uuid.uuid4().hex[:12]}"
+        self._last_attempt_id = attempt_id
+        corr_token = _CORRELATION_CONTEXT.set({
+            "client_request_id": getattr(self, "_client_request_id", None),
+            "proxy_request_id": req_id,
+            "attempt_id": attempt_id,
+            "auth_owner": getattr(self, "_auth_owner", "local-loopback"),
+            "seen_attempts": getattr(self, "_seen_telemetry_attempts", None),
+        })
         try:
             return _complete_ollama_system_one(
-                upstream, qwen_fallback, messages, temperature=request.temperature, timeout_seconds=fallback_timeout,
+                upstream, qwen_fallback, messages, temperature=request.temperature,
+                timeout_seconds=fallback_timeout, request_payload=payload,
+                application=app, function=func, request_id=req_id,
             ), None
         except Exception as exc:
             return None, exc
+        finally:
+            _CORRELATION_CONTEXT.reset(corr_token)
 
     def _refuse_remote_decide(self, request: _DecideRequest, is_known_target: bool,
                               declared: tuple[str | None, str | None], last_error: Exception | None,
@@ -1379,7 +1526,18 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             except StrictDecisionError:
                 self._error(502, "INVALID_DECISION_RESPONSE", "Model returned an invalid decision")
                 return
-        _write_proxy_receipt(ticket, app, func, clean_model, response, duration_ms)
+        _write_proxy_receipt(
+            ticket,
+            app,
+            func,
+            clean_model,
+            response,
+            duration_ms,
+            client_request_id=getattr(self, "_client_request_id", None),
+            proxy_request_id=req_id,
+            attempt_id=getattr(self, "_last_attempt_id", None),
+            auth_owner=getattr(self, "_auth_owner", None),
+        )
         extra_headers = {
             "X-Subactor-Provider": response.provider,
             "X-Subactor-Model": response.model,
@@ -1413,6 +1571,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         declared = self._decide_attribution()
         app, func = declared[0] or "subactor-proxy", declared[1] or "decide"
         req_id = f"sysone-{uuid.uuid4().hex[:12]}"
+        self._proxy_request_id = req_id
         if request.offline:
             self._decide_offline(payload, clean_model, request.timeout, app, func, req_id)
             return
@@ -1677,6 +1836,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             self._error(400, "INVALID_REQUEST", "messages array is required")
             return
         req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+        self._proxy_request_id = req_id
         created_ts = int(time.time())
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/v1/chat/completions", payload):
@@ -1697,7 +1857,18 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         if response is None:
             return
         duration_ms = round((time.monotonic() - t0) * 1000)
-        _write_proxy_receipt(ticket, app or "subactor-proxy", func or "chat", clean_model, response, duration_ms)
+        _write_proxy_receipt(
+            ticket,
+            app or "subactor-proxy",
+            func or "chat",
+            clean_model,
+            response,
+            duration_ms,
+            client_request_id=getattr(self, "_client_request_id", None),
+            proxy_request_id=req_id,
+            attempt_id=getattr(self, "_last_attempt_id", None),
+            auth_owner=getattr(self, "_auth_owner", None),
+        )
         self._json(200, {
             "id": req_id,
             "object": "chat.completion",
@@ -1728,6 +1899,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
         # Ollama defaults to stream: true unless stream: false is explicitly sent
         stream = payload.get("stream", True)
+        req_id = f"ollama-{uuid.uuid4().hex[:12]}"
+        self._proxy_request_id = req_id
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/api/chat", payload):
@@ -1739,15 +1912,26 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
         if stream:
             from .proxy_stream import serve_stream
-            serve_stream(self, payload, clean_model, app, func, timeout, None, ticket,
+            serve_stream(self, payload, clean_model, app, func, timeout, req_id, ticket,
                          protocol="ollama", created=now_iso)
             return
         t0 = time.monotonic()
-        response = self._complete_or_forward(clean_model, messages, app, func, timeout, None, payload, "/api/chat")
+        response = self._complete_or_forward(clean_model, messages, app, func, timeout, req_id, payload, "/api/chat")
         if response is None:
             return
         duration_ms = round((time.monotonic() - t0) * 1000)
-        _write_proxy_receipt(ticket, app or "subactor-proxy", func or "chat", clean_model, response, duration_ms)
+        _write_proxy_receipt(
+            ticket,
+            app or "subactor-proxy",
+            func or "chat",
+            clean_model,
+            response,
+            duration_ms,
+            client_request_id=getattr(self, "_client_request_id", None),
+            proxy_request_id=req_id,
+            attempt_id=getattr(self, "_last_attempt_id", None),
+            auth_owner=getattr(self, "_auth_owner", None),
+        )
         self._json(200, {
             "model": response.model,
             "created_at": now_iso,
@@ -1794,6 +1978,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         messages: list[dict[str, str]] = [{"role": "system", "content": system}] if system else []
         messages.append({"role": "user", "content": prompt or " "})
         stream = payload.get("stream", True)
+        req_id = f"ollama-{uuid.uuid4().hex[:12]}"
+        self._proxy_request_id = req_id
         now_iso = datetime.datetime.now(datetime.UTC).isoformat()
         app, func = self._decide_attribution()
         if self._fast_forward_to_ollama(clean_model, "/api/generate", payload):
@@ -1804,12 +1990,23 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         if timeout is None:
             return
         t0 = time.monotonic()
-        response = self._complete_or_forward(clean_model, messages, app, func, timeout, None, payload,
+        response = self._complete_or_forward(clean_model, messages, app, func, timeout, req_id, payload,
                                              "/api/generate")
         if response is None:
             return
         duration_ms = round((time.monotonic() - t0) * 1000)
-        _write_proxy_receipt(ticket, app or "subactor-proxy", func or "chat", clean_model, response, duration_ms)
+        _write_proxy_receipt(
+            ticket,
+            app or "subactor-proxy",
+            func or "chat",
+            clean_model,
+            response,
+            duration_ms,
+            client_request_id=getattr(self, "_client_request_id", None),
+            proxy_request_id=req_id,
+            attempt_id=getattr(self, "_last_attempt_id", None),
+            auth_owner=getattr(self, "_auth_owner", None),
+        )
         extra_headers = self._completion_headers(response, duration_ms, ticket,
                                                  execution_mode=self._effective_execution_mode,
                                                  applied_parameters=tuple(applied_request_parameters()))
@@ -1947,7 +2144,19 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
     def _forward_upstream(self, method: str, path: str, payload: Any | None) -> None:
         url = f"{self.ollama_upstream.rstrip('/')}{path}"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"}
+        req_headers = getattr(self, "headers", None) or {}
+        attempt_id = f"att-{uuid.uuid4().hex[:12]}"
+        self._last_attempt_id = attempt_id
+        proxy_request_id = getattr(self, "_proxy_request_id", None) or f"forward-{uuid.uuid4().hex[:12]}"
+        client_request_id = getattr(self, "_client_request_id", None)
+        app, func = self._decide_attribution() if getattr(self, "headers", None) is not None else (None, None)
+        headers = forward_correlation_headers(
+            client_request_id=client_request_id,
+            proxy_request_id=proxy_request_id,
+            attempt_id=attempt_id,
+            application=app,
+            function=func,
+        )
         req = Request(url, data=data, headers=headers, method=method)
         started = time.monotonic()
         deadline = getattr(self, "_request_deadline", None)
@@ -1961,12 +2170,21 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 now=started,
             )
         except ForwardResponseError as err:
-            self._record_forward(method, path, payload, started, err.status, "CLIENT_DEADLINE_EXCEEDED", b"")
+            self._record_forward(
+                method, path, payload, started, err.status, "CLIENT_DEADLINE_EXCEEDED", b"",
+                attempt_id=attempt_id,
+            )
             self._send_deadline_timeout(message=str(err), cancellation_state="not_dispatched")
             return
         contract = getattr(self, "_forward_contract", None)
         response_format, validator = contract if contract else (None, None)
         streaming = isinstance(payload, Mapping) and bool(payload.get("stream", False))
+        corr_headers = response_correlation_headers(
+            client_request_id=client_request_id,
+            proxy_request_id=proxy_request_id,
+            attempt_id=attempt_id,
+            auth_owner=getattr(self, "_auth_owner", None) or resolve_proxy_auth_owner(req_headers),
+        )
         try:
             with urlopen(req, timeout=timeout) as resp:
                 body = read_bounded_body(
@@ -1983,13 +2201,17 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                         validator=validator,
                         streaming=streaming,
                     )
-                self._record_forward(method, path, payload, started, resp.status, None, body)
+                self._record_forward(method, path, payload, started, resp.status, None, body, attempt_id=attempt_id)
                 try:
                     self.send_response(resp.status)
                     self._send_cors_headers()
+                    skip_headers = {
+                        "transfer-encoding", "content-length", "access-control-allow-origin",
+                        "x-subactor-execution-policy", "x-subactor-applied-parameters",
+                        *{k.lower() for k in corr_headers},
+                    }
                     for k, v in resp.headers.items():
-                        if k.lower() not in {"transfer-encoding", "content-length", "access-control-allow-origin",
-                                             "x-subactor-execution-policy", "x-subactor-applied-parameters"}:
+                        if k.lower() not in skip_headers:
                             self.send_header(k, v)
                     policy_mode = (
                         getattr(self, "_effective_execution_mode", None)
@@ -1999,6 +2221,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     applied = isinstance(payload, Mapping) and isinstance(payload.get("options"), Mapping)
                     if applied and payload["options"]:
                         self.send_header("X-Subactor-Applied-Parameters", ",".join(sorted(payload["options"])))
+                    for k, v in corr_headers.items():
+                        self.send_header(k, v)
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
@@ -2016,7 +2240,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             except ForwardResponseError as err:
                 client_expired = err.code == "UPSTREAM_TIMEOUT" and deadline_governed
                 diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else err.code
-                self._record_forward(method, path, payload, started, err.status, diag, b"")
+                self._record_forward(method, path, payload, started, err.status, diag, b"", attempt_id=attempt_id)
                 if err.code == "UPSTREAM_TIMEOUT":
                     self._error(
                         err.status,
@@ -2028,11 +2252,14 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 else:
                     self._error(err.status, err.code, str(err))
                 return
-            self._record_forward(method, path, payload, started, exc.code, f"HTTP_{exc.code}", b"")
+            self._record_forward(method, path, payload, started, exc.code, f"HTTP_{exc.code}", b"",
+                                 attempt_id=attempt_id)
             try:
                 self.send_response(exc.code)
                 self._send_cors_headers()
                 self.send_header("Content-Type", "application/json")
+                for k, v in corr_headers.items():
+                    self.send_header(k, v)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -2042,7 +2269,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         except ForwardResponseError as err:
             client_expired = err.code == "UPSTREAM_TIMEOUT" and deadline_governed
             diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else err.code
-            self._record_forward(method, path, payload, started, err.status, diag, b"")
+            self._record_forward(method, path, payload, started, err.status, diag, b"", attempt_id=attempt_id)
             if err.code == "UPSTREAM_TIMEOUT":
                 self._error(
                     err.status,
@@ -2055,7 +2282,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 self._error(err.status, err.code, str(err))
         except CompletionError as exc:
             self._record_forward(
-                method, path, payload, started, 500, getattr(exc, "diagnostic_code", None) or "COMPLETION_FAILED", b""
+                method, path, payload, started, 500, getattr(exc, "diagnostic_code", None) or "COMPLETION_FAILED", b"",
+                attempt_id=attempt_id,
             )
             if not self._handle_contract_error(exc):
                 self._error(500, "COMPLETION_FAILED", str(exc))
@@ -2063,7 +2291,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
                 client_expired = deadline_governed or (deadline is not None and time.monotonic() >= deadline)
                 diag = "CLIENT_DEADLINE_EXCEEDED" if client_expired else "UPSTREAM_TIMEOUT"
-                self._record_forward(method, path, payload, started, 504, diag, b"")
+                self._record_forward(method, path, payload, started, 504, diag, b"", attempt_id=attempt_id)
                 self._error(
                     504,
                     "UPSTREAM_TIMEOUT",
@@ -2072,25 +2300,70 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     cancellation_state="unconfirmed",
                 )
             else:
-                self._record_forward(method, path, payload, started, 502, "UPSTREAM_UNAVAILABLE", b"")
+                self._record_forward(
+                    method, path, payload, started, 502, "UPSTREAM_UNAVAILABLE", b"", attempt_id=attempt_id,
+                )
                 self._error(502, "UPSTREAM_UNAVAILABLE", f"failed to connect to upstream Ollama: {exc.reason}")
 
-    def _record_forward(self, method: str, path: str, payload: Any, started: float, status: int,
-                        diagnostic: str | None, body: bytes) -> None:
-        """One usage attempt per raw Ollama forward, attributed from the request headers (SUB-04)."""
+    def _record_forward(
+        self,
+        method: str,
+        path: str,
+        payload: Any,
+        started: float,
+        status: int,
+        diagnostic: str | None,
+        body: bytes,
+        *,
+        attempt_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """One correlated usage attempt per raw Ollama forward, attributed from headers (SUB-04 / LLM-007)."""
         if method != "POST" or path not in FORWARD_USAGE_PATHS:
-            return
+            return None
         headers = getattr(self, "headers", None) or {}
         model = payload.get("model") if isinstance(payload, dict) else None
-        record_attempt(
-            request_id=headers.get("X-Request-ID") or f"forward-{uuid.uuid4().hex[:12]}",
-            application=headers.get("X-Subactor-Application") or headers.get("X-Application") or "subactor-proxy",
-            function=headers.get("X-Subactor-Function") or headers.get("X-Function") or "forward",
-            provider="ollama", model=model if isinstance(model, str) else "unknown",
-            status="success" if 200 <= status < 300 else "error", diagnostic_code=diagnostic,
+        application = headers.get("X-Subactor-Application") or headers.get("X-Application") or "subactor-proxy"
+        function = headers.get("X-Subactor-Function") or headers.get("X-Function") or "forward"
+        resolved_attempt_id = attempt_id or f"att-{uuid.uuid4().hex[:12]}"
+        proxy_request_id = getattr(self, "_proxy_request_id", None) or f"forward-{uuid.uuid4().hex[:12]}"
+        client_request_id = getattr(self, "_client_request_id", None)
+        if client_request_id is None and headers.get("X-Request-ID") is not None:
+            try:
+                client_request_id = validate_client_request_id(headers.get("X-Request-ID"))
+            except ForwardJSONError:
+                client_request_id = None
+        auth_owner = getattr(self, "_auth_owner", None) or resolve_proxy_auth_owner(headers)
+        seen_attempts = getattr(self, "_seen_telemetry_attempts", None)
+        telemetry_body = body if 200 <= status < 300 else b""
+        try:
+            telemetry = correlate_forward_telemetry(
+                path,
+                telemetry_body,
+                client_request_id=client_request_id,
+                proxy_request_id=proxy_request_id,
+                attempt_id=resolved_attempt_id,
+                auth_owner=auth_owner,
+                application=application,
+                function=function,
+                seen_attempts=seen_attempts,
+            )
+        except ForwardJSONError:
+            return None
+        if telemetry is None:
+            return None
+        _safe_record_attempt(
+            request_id=client_request_id or proxy_request_id,
+            application=application,
+            function=function,
+            provider="ollama",
+            model=model if isinstance(model, str) else "unknown",
+            status="success" if 200 <= status < 300 else "error",
+            diagnostic_code=diagnostic,
             duration_ms=int((time.monotonic() - started) * 1000),
             usage=forward_usage_counts(path, body) if 200 <= status < 300 else {},
+            event_key=resolved_attempt_id,
         )
+        return telemetry
 
     def _local_host(self) -> bool:
         host = (self.headers.get("Host") or "").split(":", 1)[0].strip().lower()
@@ -2131,15 +2404,21 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
     def _json(self, status: int, payload: Any, extra_headers: Mapping[str, str] | None = None) -> None:
         body = json.dumps(payload, indent=2, sort_keys=True).encode("utf-8")
+        corr_headers = response_correlation_headers(
+            client_request_id=getattr(self, "_client_request_id", None),
+            proxy_request_id=getattr(self, "_proxy_request_id", None),
+            attempt_id=getattr(self, "_last_attempt_id", None),
+            auth_owner=getattr(self, "_auth_owner", None),
+        )
+        merged_headers = {**corr_headers, **(dict(extra_headers) if extra_headers else {})}
         try:
             self.send_response(status)
             self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
+            for k, v in merged_headers.items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
