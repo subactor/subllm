@@ -1,0 +1,24 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-274",
+  "summary": "enforce local_only and offline policy across proxy generative endpoints",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-274/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/proxy_forward.py",
+    "src/subllm/proxy.py",
+    "tests/test_proxy_local_only.py"
+  ],
+  "forbiddenPaths": ["project/ticket-*/user-*.md"],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
