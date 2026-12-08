@@ -152,7 +152,7 @@ def test_non_ollama_transport_reports_effective_transport_on_native_options(monk
         wire_model="glm-5.3",
         extra_headers={},
         transport="openai-compatible",
-        api_key="id.secret",
+        api_key="",
     )
     with (
         ollama_parameter_scope({"num_ctx": 4096}, allow_native_controls=True),
@@ -167,8 +167,7 @@ def test_non_ollama_transport_reports_effective_transport_on_native_options(monk
     # HTTP /api/chat with cloud model glm-5.3 and options.num_ctx returns typed 400 naming transport
     monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *a, **kw: False)
     monkeypatch.setattr(proxy.adaptive, "policy", lambda *a, **kw: None)
-    monkeypatch.setenv("ZAI_API_KEY", "test-id.test-secret")
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setattr(proxy, "_route_api_key", lambda pid, *_a, **_kw: "fixture" if pid == "zai" else None)
     server = make_proxy_server("127.0.0.1", 0, ollama_upstream="http://127.0.0.1:1")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
