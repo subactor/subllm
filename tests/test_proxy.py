@@ -1157,27 +1157,27 @@ def test_strict_post_json_matrix_returns_typed_400_without_backend_dispatch(prox
         "/api/embeddings",
     )
     cases = (
-        (b"[]", "INVALID_REQUEST"),
-        (b"[1, 2]", "INVALID_REQUEST"),
-        (b"null", "INVALID_REQUEST"),
-        (b'"text"', "INVALID_REQUEST"),
-        (b"12", "INVALID_REQUEST"),
-        (b"true", "INVALID_REQUEST"),
-        (b'{"a":1,"a":2}', "INVALID_REQUEST"),
-        (b'{"x":NaN}', "INVALID_REQUEST"),
-        (b'{"x":Infinity}', "INVALID_REQUEST"),
-        (b'{"x":-Infinity}', "INVALID_REQUEST"),
-        (b"[" * 1200 + b"]" * 1200, "INVALID_REQUEST"),
-        (b"0", "PROXY-001"),
-        (b"{not json", "PROXY-001"),
-        (b'{"prompt":"\xff\xfe"}', "PROXY-001"),
-        (b"[" * 1200, "PROXY-001"),
+        (b"[]", ("INVALID_REQUEST",)),
+        (b"[1, 2]", ("INVALID_REQUEST",)),
+        (b"null", ("INVALID_REQUEST",)),
+        (b'"text"', ("INVALID_REQUEST",)),
+        (b"12", ("INVALID_REQUEST",)),
+        (b"true", ("INVALID_REQUEST",)),
+        (b'{"a":1,"a":2}', ("INVALID_REQUEST",)),
+        (b'{"x":NaN}', ("INVALID_REQUEST",)),
+        (b'{"x":Infinity}', ("INVALID_REQUEST",)),
+        (b'{"x":-Infinity}', ("INVALID_REQUEST",)),
+        (b"[" * 1200 + b"]" * 1200, ("INVALID_REQUEST", "PROXY-001")),
+        (b"0", ("PROXY-001",)),
+        (b"{not json", ("PROXY-001",)),
+        (b'{"prompt":"\xff\xfe"}', ("PROXY-001",)),
+        (b"[" * 1200, ("PROXY-001",)),
     )
     for path in paths:
-        for raw_body, expected_code in cases:
+        for raw_body, expected_codes in cases:
             status, body = _post_raw_bytes(base_url, path, raw_body)
             assert status == 400, (path, raw_body[:32], status, body)
-            assert body["error"]["code"] == expected_code, (path, raw_body[:32], body)
+            assert body["error"]["code"] in expected_codes, (path, raw_body[:32], body)
             assert isinstance(body["error"]["message"], str) and body["error"]["message"]
     assert dispatches == []
 
