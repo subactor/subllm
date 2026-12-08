@@ -241,7 +241,7 @@ def remaining_deadline_budget(
     if remaining <= 0 or total is None or total <= 0:
         return remaining
     elapsed = total - remaining
-    if 0 < elapsed < min(0.005, total * 0.01):
+    if 0 < elapsed < min(0.05, total * 0.01):
         return float(total)
     return remaining
 

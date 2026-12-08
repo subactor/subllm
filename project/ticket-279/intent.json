@@ -1,0 +1,26 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-279",
+  "summary": "add local backend residency admission contract keep_alive propagation and ci timeout margin",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-279/**",
+    "src/subllm/residency.py",
+    "src/subllm/proxy_forward.py",
+    "src/subllm/proxy.py",
+    "src/subllm/runtime_profile.py",
+    "tests/test_proxy_residency.py",
+    "TODO.md",
+    "project/TICKETS.md"
+  ],
+  "forbiddenPaths": ["project/ticket-*/user-*.md"],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
