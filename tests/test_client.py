@@ -74,6 +74,32 @@ def test_cli_format_failure_does_not_spend_another_candidate(monkeypatch):
                  environ={"SUBLLM_PROVIDER_ORDER": "codex-cli,ollama", "OLLAMA_API_KEY": "test-ollama"})
 
 
+def test_complete_provider_order_overrides_one_call_without_mutating_environment(monkeypatch):
+    seen = []
+    def worker(request, **kwargs):
+        seen.append(request["provider"])
+        return _worker_success("ok")
+    monkeypatch.setattr(client_workers, "_run_openai_worker", worker)
+    environ = {"SUBLLM_PROVIDER_ORDER": "codex", "OPENAI_API_KEY": "test-openai",
+               "OLLAMA_API_KEY": "test-ollama"}
+    result = complete("heyasa", "command", [{"role": "user", "content": "ok"}],
+                      environ=environ, provider_order=("ollama",))
+    assert result.provider == "ollama"
+    assert seen == ["ollama"]
+    assert environ["SUBLLM_PROVIDER_ORDER"] == "codex"
+    assert "SUBLLM_PROVIDER_ORDER" not in os.environ or os.environ["SUBLLM_PROVIDER_ORDER"] != "ollama"
+
+
+def test_complete_rejects_invalid_provider_order():
+    messages = [{"role": "user", "content": "ok"}]
+    with pytest.raises(CompletionError):
+        complete("heyasa", "command", messages, provider_order=())
+    with pytest.raises(CompletionError):
+        complete("heyasa", "command", messages, provider_order=("ollama", "ollama"))
+    with pytest.raises(CompletionError):
+        complete("heyasa", "command", messages, provider_order=(" ",))
+
+
 def test_quota_diagnostic_is_distinct_from_temporary_rate_limit():
     assert client_types._attempt_diagnostic_code("quota_exhausted") == "SUBLLM-PROVIDER-QUOTA-EXHAUSTED"
     assert client_types._attempt_diagnostic_code("http_429") == PROVIDER_RATE_LIMIT_CODE

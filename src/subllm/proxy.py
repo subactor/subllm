@@ -919,11 +919,19 @@ def _complete_model_direct(
     request_id: str | None = None,
     response_format: Mapping[str, Any] | None = None,
     environ: Mapping[str, str] | None = None,
+    provider_order: Sequence[str] | None = None,
 ) -> CompletionResponse:
     """Execute completion directly for a declared model with sequential failover across providers."""
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise CompletionError('timeout_seconds must be finite and greater than zero')
     request_id = request_id or uuid.uuid4().hex
+    if provider_order is not None:
+        if isinstance(provider_order, (str, bytes)) or not provider_order:
+            raise CompletionError("provider_order must be a non-empty sequence of provider ids")
+        ordered = [str(provider).strip() for provider in provider_order]
+        if any(not provider for provider in ordered) or len(set(ordered)) != len(ordered):
+            raise CompletionError("provider_order must contain unique non-empty provider ids")
+        environ = {**merged_environment(environ=environ), "SUBLLM_PROVIDER_ORDER": ",".join(ordered)}
     runtime_policy = load_policy_config(environ=environ)
     local_only = runtime_policy.execution.execution_mode == "local_only"
     adaptive_policy = adaptive.policy(environ)

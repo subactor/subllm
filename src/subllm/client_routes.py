@@ -536,6 +536,7 @@ def complete(
     generation_budget: GenerationBudget | None = None,
     cache: CompletionCache | None = None,
     force_generation: bool = False,
+    provider_order: Sequence[str] | None = None,
 ) -> CompletionResponse:
     """Complete within policy and return immutable native persistence receipts.
 
@@ -549,6 +550,10 @@ def complete(
     attempts. Missing usage stays unknown and blocks further budgeted dispatch.
     Input tokens and currency are outside this budget. Unsupported CLI/Cursor
     limits raise before invocation; callers cannot raise operator ceilings.
+
+    provider_order overrides SUBLLM_PROVIDER_ORDER for this call only. It is
+    validated as a non-empty, duplicate-free provider list and never mutates the
+    process environment or the global policy.
 
     cache=CompletionCache(...) explicitly enables exact plain-text API reuse.
     It requires account scope, model revision, acceptance version and TTL. A hit
@@ -570,6 +575,13 @@ def complete(
         correlation_id = parent[1]["id"] if parent is not None else request_id
     except (KeyError, IndexError, TypeError):
         correlation_id = request_id
+    if provider_order is not None:
+        if isinstance(provider_order, (str, bytes)) or not provider_order:
+            raise CompletionError("provider_order must be a non-empty sequence of provider ids")
+        ordered = [str(provider).strip() for provider in provider_order]
+        if any(not provider for provider in ordered) or len(set(ordered)) != len(ordered):
+            raise CompletionError("provider_order must contain unique non-empty provider ids")
+        environ = {**merged_environment(environ=environ), "SUBLLM_PROVIDER_ORDER": ",".join(ordered)}
     runtime_policy = load_policy_config(environ={**os.environ, **(environ or {})})
     if cache is not None:
         # Bind the key, native archive and provider body to the same caller input.
