@@ -1260,3 +1260,10 @@ def test_incomplete_post_body_returns_400_proxy_error(proxy_server):
     parsed_error = json.loads(body_bytes.decode("utf-8"))
     assert parsed_error["error"]["code"] == "PROXY-001"
     assert parsed_error["error"]["message"] == "request body is incomplete"
+
+
+def test_provider_order_header_is_parsed_without_changing_the_body():
+    assert proxy._provider_order_from_headers({}) is None
+    assert proxy._provider_order_from_headers({"X-Subllm-Provider-Order": ""}) is None
+    assert proxy._provider_order_from_headers({"X-Subllm-Provider-Order": "ollama, cometapi"}) == ("ollama", "cometapi")
+    assert proxy._provider_order_from_headers({"X-Subactor-Provider-Order": "cometapi"}) == ("cometapi",)
