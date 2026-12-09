@@ -85,7 +85,7 @@ PARAMETERS = {
         "timeout": [0.1, 600],
     },
     "stt": {
-        "engine": ["faster-whisper", "vosk", "openai"],
+        "engine": ["faster-whisper", "vosk", "openai", "remote"],
         "language": "string",
         "device": ["auto", "cpu", "cuda"],
         "compute_type": "string",
@@ -100,7 +100,7 @@ PARAMETERS = {
         "timeout": [0.1, 600],
     },
     "tts": {
-        "engine": ["piper", "openai"],
+        "engine": ["piper", "openai", "remote"],
         "language": "string",
         "voice": "string",
         "speaker": [0, 4096],
