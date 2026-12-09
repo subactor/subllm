@@ -17,6 +17,7 @@ import wave
 from fractions import Fraction
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .runtime_profile import PARAMETERS, ProfileError, capabilities, validate_parameters
@@ -127,6 +128,10 @@ def _installed_models():
 # remote engine was selected by the host default, never for an explicit request.
 _REMOTE_OPTIONS = {"stt": frozenset({"language", "temperature", "initial_prompt"}),
                    "tts": frozenset({"voice", "speed", "format", "language"})}
+# A fleet speech node (engine "remote", e.g. the Jetson Orin bridge) speaks the
+# SubLLM speech protocol itself and accepts only these portable options.
+_NODE_OPTIONS = {"stt": frozenset({"language"}), "tts": frozenset({"language", "speed"})}
+_NODE_SAMPLE_RATE = 16000
 _LOCAL_ENGINES = {"stt": "faster-whisper", "tts": "piper"}
 
 
@@ -148,6 +153,9 @@ def _select_engine(role, payload, options):
     if engine == "openai" and explicit is None:
         options = {k: v for k, v in options.items() if k in _REMOTE_OPTIONS[role] or k == "timeout"}
         model = os.environ.get("SUBLLM_" + role.upper() + "_MODEL", "").strip() or model
+    elif engine == "remote":
+        options = {k: v for k, v in options.items() if k in _NODE_OPTIONS[role] or k == "timeout"}
+        model = os.environ.get("SUBLLM_" + role.upper() + "_MODEL", "").strip() or model
     return engine, model, options
 
 
@@ -160,6 +168,8 @@ def speech_capabilities():
         "piper": _piper_bin() is not None,
         "stt-openai": bool(os.environ.get("SUBLLM_STT_URL")),
         "tts-openai": bool(os.environ.get("SUBLLM_TTS_URL")),
+        "stt-remote": bool(os.environ.get("SUBLLM_STT_REMOTE_URL")),
+        "tts-remote": bool(os.environ.get("SUBLLM_TTS_REMOTE_URL")),
     }
     defaults = {}
     for role in ("stt", "tts"):
@@ -327,6 +337,8 @@ def transcribe(payload):
     timeout = options.pop("timeout", 120)
     if engine == "openai":
         return _remote_transcribe(model, raw, media_type, options, timeout)
+    if engine == "remote":
+        return _node_transcribe(model, raw, media_type, options, timeout)
     if engine == "vosk":
         return _vosk_transcribe(payload["model"], raw, media_type, options)
     path = _model_path(payload.get("model"), "stt")
@@ -380,6 +392,8 @@ def synthesize(payload):
     timeout = options.pop("timeout", 120)
     if engine == "openai":
         return _remote_synthesize(model, text, options, timeout)
+    if engine == "remote":
+        return _node_synthesize(model, text, options, timeout)
     path = _model_path(payload.get("model"), "tts")
     binary = _piper_bin()
     if not binary:
@@ -510,4 +524,108 @@ def _remote_synthesize(model, text, options, timeout):
         "model": model,
         "media_type": "audio/wav",
         "audio_base64": base64.b64encode(raw).decode(),
+    }
+
+
+def _node_endpoint(role):
+    """Fleet speech node URL and bearer token: HTTPS, or plain HTTP only to a loopback tunnel."""
+    prefix = "SUBLLM_" + role.upper() + "_REMOTE_"
+    url = os.environ.get(prefix + "URL", "").strip().rstrip("/")
+    parsed = urlparse(url)
+    loopback = parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or (parsed.scheme == "http" and not loopback):
+        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Remote speech node is not configured", 503)
+    token_file = os.environ.get(prefix + "TOKEN_FILE", "").strip()
+    try:
+        token = Path(token_file).read_text(encoding="utf-8").strip() if token_file else ""
+    except OSError:
+        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Remote speech node credential is unavailable", 503) from None
+    return url, token
+
+
+def _node_post(role, path, body, timeout):
+    url, token = _node_endpoint(role)
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = Request(url + path, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+    try:
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout) as response:
+            raw = response.read(MAX_AUDIO_BYTES * 2 + 1)
+    except (HTTPError, URLError, OSError, TimeoutError):
+        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Remote speech node could not be confirmed", 503) from None
+    try:
+        if len(raw) > MAX_AUDIO_BYTES * 2:
+            raise ValueError
+        result = json.loads(raw)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise ValueError
+    except ValueError:
+        raise SpeechError("SPEECH_RESPONSE_INVALID", "Remote speech node returned an invalid response", 502) from None
+    return result
+
+
+def _node_wav(raw, media_type):
+    """16 kHz mono PCM WAV for fleet nodes that only accept WAV; compressed input needs av."""
+    try:
+        import av
+        from av.audio.resampler import AudioResampler
+    except ImportError:
+        if media_type == "audio/wav":
+            return raw
+        raise SpeechError(
+            "SPEECH_BACKEND_UNAVAILABLE", "Compressed audio conversion requires the speech decoder", 503
+        ) from None
+    container = {"audio/wav": "wav", "audio/ogg": "ogg"}.get(media_type, "matroska")
+    output = io.BytesIO()
+    try:
+        resampler = AudioResampler(format="s16", layout="mono", rate=_NODE_SAMPLE_RATE)
+        with av.open(io.BytesIO(raw), mode="r", format=container) as clip, wave.open(output, "wb") as pcm:
+            pcm.setnchannels(1)
+            pcm.setsampwidth(2)
+            pcm.setframerate(_NODE_SAMPLE_RATE)
+            frames = [*(out for frame in clip.decode(audio=0) for out in resampler.resample(frame)),
+                      *resampler.resample(None)]
+            for out in frames:
+                pcm.writeframes(bytes(out.planes[0])[: out.samples * 2])
+    except Exception:
+        raise SpeechError("SPEECH_AUDIO_INVALID", "Audio could not be converted for the remote speech node") from None
+    return output.getvalue()
+
+
+def _node_transcribe(model, raw, media_type, options, timeout):
+    pcm = _node_wav(raw, media_type)
+    with wave.open(io.BytesIO(pcm)) as clip:
+        rate = clip.getframerate()
+    body = {"audio_base64": base64.b64encode(pcm).decode(), "media_type": "audio/wav", "sample_rate": rate,
+            **options}
+    result = _node_post("stt", "/v1/speech/transcribe", body, timeout)
+    if not isinstance(result.get("text"), str):
+        raise SpeechError("SPEECH_RESPONSE_INVALID", "Remote speech node returned invalid text", 502)
+    return {
+        "schema": "subllm.speech-transcription/v1",
+        "ok": True,
+        "text": result["text"],
+        "engine": "remote",
+        "model": model or result.get("engine"),
+        "language": result.get("language", options.get("language")),
+    }
+
+
+def _node_synthesize(model, text, options, timeout):
+    result = _node_post("tts", "/v1/speech/synthesize", {"text": text, **options}, timeout)
+    try:
+        audio = base64.b64decode(result.get("audio_base64") or "", validate=True)
+        with wave.open(io.BytesIO(audio)) as clip:
+            if not clip.getnframes():
+                raise ValueError
+    except (ValueError, TypeError, wave.Error, EOFError):
+        raise SpeechError("SPEECH_RESPONSE_INVALID", "Remote speech node did not return PCM WAV", 502) from None
+    return {
+        "schema": "subllm.speech-synthesis/v1",
+        "ok": True,
+        "engine": "remote",
+        "model": model or result.get("engine"),
+        "media_type": "audio/wav",
+        "audio_base64": base64.b64encode(audio).decode(),
     }
