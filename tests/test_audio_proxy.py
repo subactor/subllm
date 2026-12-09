@@ -354,3 +354,64 @@ def test_native_ollama_request_keeps_context_and_sampling_options(http_proxy, mo
     }
     assert post(http_proxy, payload, "/api/chat")[0] == 200
     assert seen == [("POST", "/api/chat", payload)]
+
+
+def test_host_default_remote_stt_keeps_clients_unchanged(monkeypatch):
+    """A client sending only local Whisper options is served by the remote host default."""
+    monkeypatch.setenv("SUBLLM_STT_ENGINE", "openai")
+    monkeypatch.setenv("SUBLLM_STT_MODEL", "whisper-large-v3-turbo")
+    requests = []
+    monkeypatch.setattr(audio, "_remote_request", lambda *args: requests.append(args) or b'{"text":"remote"}')
+    monkeypatch.setattr(audio, "_WHISPER_MODEL", None)
+
+    result = audio.transcribe({
+        "model": "faster-whisper-large-v3-turbo-local", "audio_base64": base64.b64encode(wav_bytes()).decode(),
+        "language": "pl", "device": "cuda", "compute_type": "int8", "cpu_threads": 4, "timeout": 30,
+    })
+
+    assert result["text"] == "remote" and result["engine"] == "openai"
+    role, body, _content_type, timeout = requests[0]
+    assert role == "stt" and timeout == 30
+    assert b'name="model"\r\n\r\nwhisper-large-v3-turbo' in body
+    assert b'name="language"\r\n\r\npl' in body
+    assert b"compute_type" not in body and b"device" not in body
+    assert audio._WHISPER_MODEL is None
+
+
+def test_host_default_remote_tts_maps_model_and_drops_local_options(monkeypatch):
+    monkeypatch.setenv("SUBLLM_TTS_ENGINE", "openai")
+    monkeypatch.setenv("SUBLLM_TTS_MODEL", "piper-gosia")
+    requests = []
+    monkeypatch.setattr(audio, "_remote_request", lambda *args: requests.append(args) or wav_bytes())
+
+    result = audio.synthesize({"model": "piper:default", "text": "Dzień dobry", "speaker": 0, "voice": "gosia"})
+
+    assert result["engine"] == "openai"
+    body = json.loads(requests[0][1])
+    assert body["model"] == "piper-gosia" and body["input"] == "Dzień dobry" and body["voice"] == "gosia"
+    assert "speaker" not in body
+
+
+def test_explicit_engine_overrides_host_default_and_stays_strict(assets, monkeypatch):
+    monkeypatch.setenv("SUBLLM_STT_ENGINE", "openai")
+    monkeypatch.setattr(audio, "_remote_request", lambda *args: pytest.fail("remote must not be called"))
+    with pytest.raises(audio.SpeechError) as error:
+        audio.transcribe({"engine": "openai", "model": "x", "device": "cuda",
+                          "audio_base64": base64.b64encode(wav_bytes()).decode()})
+    assert error.value.code == "SPEECH_PARAMETER_INVALID"
+
+
+def test_invalid_host_default_engine_fails_closed(monkeypatch):
+    monkeypatch.setenv("SUBLLM_TTS_ENGINE", "vosk")
+    monkeypatch.setattr(audio, "_remote_request", lambda *args: pytest.fail("no inference on bad config"))
+    with pytest.raises(audio.SpeechError) as error:
+        audio.synthesize({"model": "piper:default", "text": "test"})
+    assert error.value.code == "SPEECH_BACKEND_UNAVAILABLE"
+    assert audio.speech_capabilities()["default_engines"]["tts"] == "invalid"
+
+
+def test_without_host_default_local_engines_remain(monkeypatch):
+    monkeypatch.delenv("SUBLLM_STT_ENGINE", raising=False)
+    monkeypatch.delenv("SUBLLM_TTS_ENGINE", raising=False)
+    assert audio.default_engine("stt") == "faster-whisper"
+    assert audio.default_engine("tts") == "piper"
