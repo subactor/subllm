@@ -803,6 +803,16 @@ def _enabled_provider_policy(runtime_policy: Any, provider_id: str) -> Any | Non
     return policy if policy is not None and policy.enabled else None
 
 
+def _provider_order_from_headers(headers: Mapping[str, str] | None) -> tuple[str, ...] | None:
+    if not headers:
+        return None
+    raw = str(headers.get("X-Subllm-Provider-Order") or headers.get("X-Subactor-Provider-Order") or "").strip()
+    if not raw:
+        return None
+    providers = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return providers or None
+
+
 def _route_api_key(provider_id: str, provider_spec: Any, environment: Mapping[str, str]) -> str | None:
     """Credential for one provider route; None when the route is unusable (no CLI, invalid key)."""
     api_key = environment.get(provider_spec.api_key_env, "")
@@ -2253,12 +2263,14 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             getattr(self, "_effective_execution_mode", None) or load_policy_config().execution.execution_mode
         )
         extra_env = {"environ": local_only_environ()} if getattr(self, "_offline_override", False) else {}
+        provider_order = _provider_order_from_headers(getattr(self, "headers", None))
+        provider_order_kwargs = {"provider_order": provider_order} if provider_order else {}
 
         adaptive_policy = adaptive.policy(**extra_env)
         if adaptive_policy and adaptive.requested_class(adaptive_policy, clean_model) is not None:
             return _complete_model_direct(clean_model, messages, application=app or "subactor-proxy",
                 function=func or "chat", timeout_seconds=effective_timeout,
-                request_id=req_id, response_format=response_format, **extra_env)
+                request_id=req_id, response_format=response_format, **extra_env, **provider_order_kwargs)
 
         # 1. Explicit auto-routed alias advertised by OQLLM/TellMesh
         if clean_model == "subllm/auto":
@@ -2273,6 +2285,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 request_id=req_id,
                 response_format=response_format,
                 **extra_env,
+                **provider_order_kwargs,
             )
 
         # 2. Direct application/function notation e.g. "koru-agent/queue-executor"
@@ -2299,6 +2312,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 request_id=req_id,
                 response_format=response_format,
                 **extra_env,
+                **provider_order_kwargs,
             )
 
         # 4. Model is a known catalog model in MODELS (including slashed IDs like qwen/qwen3-coder-next)
@@ -2312,6 +2326,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 request_id=req_id,
                 response_format=response_format,
                 **extra_env,
+                **provider_order_kwargs,
             )
 
         if effective_mode == "local_only":
