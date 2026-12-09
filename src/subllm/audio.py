@@ -122,6 +122,35 @@ def _installed_models():
     return result
 
 
+# Options the OpenAI-compatible remote speech API accepts; local-only tuning
+# (device, compute_type, cpu_threads, piper speaker ...) is dropped only when the
+# remote engine was selected by the host default, never for an explicit request.
+_REMOTE_OPTIONS = {"stt": frozenset({"language", "temperature", "initial_prompt"}),
+                   "tts": frozenset({"voice", "speed", "format", "language"})}
+_LOCAL_ENGINES = {"stt": "faster-whisper", "tts": "piper"}
+
+
+def default_engine(role):
+    """Host default speech engine from ``SUBLLM_STT_ENGINE``/``SUBLLM_TTS_ENGINE`` (fail closed)."""
+    value = os.environ.get("SUBLLM_" + role.upper() + "_ENGINE", "").strip()
+    if not value:
+        return _LOCAL_ENGINES[role]
+    if value not in PARAMETERS[role]["engine"]:
+        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "The configured default speech engine is not supported", 503)
+    return value
+
+
+def _select_engine(role, payload, options):
+    """Return (engine, model, options); host-defaulted remote calls get remote model and options."""
+    explicit = options.pop("engine", None)
+    engine = explicit or default_engine(role)
+    model = payload.get("model")
+    if engine == "openai" and explicit is None:
+        options = {k: v for k, v in options.items() if k in _REMOTE_OPTIONS[role] or k == "timeout"}
+        model = os.environ.get("SUBLLM_" + role.upper() + "_MODEL", "").strip() or model
+    return engine, model, options
+
+
 def speech_capabilities():
     result = capabilities()
     result["models"] = _installed_models()
@@ -132,6 +161,13 @@ def speech_capabilities():
         "stt-openai": bool(os.environ.get("SUBLLM_STT_URL")),
         "tts-openai": bool(os.environ.get("SUBLLM_TTS_URL")),
     }
+    defaults = {}
+    for role in ("stt", "tts"):
+        try:
+            defaults[role] = default_engine(role)
+        except SpeechError:
+            defaults[role] = "invalid"
+    result["default_engines"] = defaults
     return result
 
 
@@ -287,10 +323,10 @@ def _vosk_transcribe(model, raw, media_type, options):
 def transcribe(payload):
     options = _parameters(payload, "stt", "audio_base64")
     raw, media_type = _audio(payload)
-    engine = options.pop("engine", "faster-whisper")
+    engine, model, options = _select_engine("stt", payload, options)
     timeout = options.pop("timeout", 120)
     if engine == "openai":
-        return _remote_transcribe(payload.get("model"), raw, media_type, options, timeout)
+        return _remote_transcribe(model, raw, media_type, options, timeout)
     if engine == "vosk":
         return _vosk_transcribe(payload["model"], raw, media_type, options)
     path = _model_path(payload.get("model"), "stt")
@@ -340,10 +376,10 @@ def synthesize(payload):
     text = payload.get("text")
     if not isinstance(text, str) or not text.strip() or len(text) > 4096:
         raise SpeechError("SPEECH_TEXT_INVALID", "Speech text must contain 1 to 4096 characters")
-    engine = options.pop("engine", "piper")
+    engine, model, options = _select_engine("tts", payload, options)
     timeout = options.pop("timeout", 120)
     if engine == "openai":
-        return _remote_synthesize(payload.get("model"), text, options, timeout)
+        return _remote_synthesize(model, text, options, timeout)
     path = _model_path(payload.get("model"), "tts")
     binary = _piper_bin()
     if not binary:
