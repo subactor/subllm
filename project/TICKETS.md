@@ -255,6 +255,7 @@ Tickets for this system live here. Do not open wellmanifest tickets for SubLLM w
 | **ticket-281** | [`README.md`](./ticket-281/README.md) | - | - | - | - | - |
 | **ticket-282** | [`README.md`](./ticket-282/README.md) | - | - | - | - | - |
 | **ticket-283** | [`README.md`](./ticket-283/README.md) | - | - | - | - | - |
+| **ticket-285** | [`README.md`](./ticket-285/README.md) | - | - | - | - | - |
 <!-- AUTO:TICKET_INDEX:END -->
 
 | ticket-163 | Index-compatible cache dependency metadata (GitHub #20 continuation) | IN_PROGRESS / PUBLICATION | governance |

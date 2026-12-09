@@ -69,6 +69,9 @@ def _isolate_provider_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path) -> 
     monkeypatch.delenv("ZAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("SUBLLM_USAGE_DB", str(tmp_path / "usage.sqlite3"))
+    # The default procache database is shared with live proxies on the host; its 30 s
+    # busy timeout outlasts request timeouts in proxy tests, so tests get their own copy.
+    monkeypatch.setenv("SUBACTOR_PROCACHE_PATH", str(tmp_path / "provider-http.sqlite3"))
     reset_provider_health()
     yield
     reset_provider_health()
