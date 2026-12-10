@@ -1,0 +1,25 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-287",
+  "summary": "Host redirect of explicit local speech engines to the remote fleet node when local voice is disabled",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-287/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/audio.py",
+    "tests/test_audio_local_redirect.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
