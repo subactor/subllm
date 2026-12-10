@@ -263,13 +263,33 @@ def test_keep_alive_from_legacy_payload_reaches_native_systemone(native_server):
     assert native_server.requests[-1][1]["keep_alive"] == 120
 
 
-def test_warmup_loads_model_and_reports_load_time(native_server):
+READY = {"ready": {"type": "noul", "noul": 0.4}}
+
+
+def test_warmup_loads_decision_model_through_native_system_one(native_server):
+    # Ollama answers /api/generate for d1:3b with 400 "does not support generate".
     from subllm.decisions import warmup
-    native_server.reply = {"model": "d1:3b", "done": True, "load_duration": 2_500_000_000}
+    native_server.reply = {"model": "d1:3b", "answers": READY, "load_duration": 2_500_000_000}
     result = warmup(base_url=native_server.base_url, keep_alive="5m")
-    assert native_server.requests[-1] == ("/api/generate", {"model": "d1:3b", "prompt": "", "stream": False,
-                                                            "keep_alive": 300})
+    path, body = native_server.requests[-1]
+    assert path == "/v1/systemone" and body["model"] == "d1:3b" and body["keep_alive"] == 300
+    assert body["questions"]["ready"]["type"] == "noul" and set(body["questions"]["ready"]["criteria"]) == {
+        "true", "false"}
     assert result["load_duration_ms"] == 2500 and result["provider"] == "ollama" and result["keep_alive"] == 300
+
+
+def test_warmup_without_load_duration_reports_none(native_server):
+    from subllm.decisions import warmup
+    native_server.reply = {"model": "d1:3b", "answers": READY, "usage": {"input_tokens": 42, "output_tokens": 0}}
+    result = warmup(base_url=native_server.base_url)
+    assert result["load_duration_ms"] is None and result["duration_ms"] >= 0
+
+
+def test_warmup_without_system_one_answer_fails(native_server):
+    from subllm.decisions import DecisionError, warmup
+    native_server.reply = {"model": "d1:3b", "done": True}
+    with pytest.raises(DecisionError):
+        warmup(base_url=native_server.base_url)
 
 
 def _proxy(monkeypatch, upstream=None):
@@ -317,7 +337,7 @@ def test_proxy_local_attempt_uses_request_timeout(monkeypatch, requested, expect
 
 def test_proxy_warmup_endpoint_and_keep_alive_validation(monkeypatch, native_server):
     proxy, server, base = _proxy(monkeypatch, native_server.base_url)
-    native_server.reply = {"model": "d1:3b", "done": True, "load_duration": 1_000_000}
+    native_server.reply = {"model": "d1:3b", "answers": READY, "load_duration": 1_000_000}
     try:
         status, body = _post_json(base + "/v1/decide/warmup", {"keep_alive": "1m"})
         bad_status, bad = _post_json(base + "/v1/decide", {"keep_alive": "10h", "questions": [
