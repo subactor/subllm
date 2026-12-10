@@ -1,0 +1,82 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-289",
+  "summary": "Lease the CometAPI gateway key from Lockerless",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-289/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/credential_env.py",
+    "tests/test_credential_env.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "21724b6e0736cf4b96f76fb5fb2a9e7f4c00aae6",
+    "targetBranch": "main",
+    "outcome": "With SUBLLM_CREDENTIAL_SOURCE=lockerless, lease COMETAPI_API_KEY from Lockerless (entry api.cometapi.com, or cometapi as stored by oqllm; origin https://api.cometapi.com) so a cometapi custom provider such as deepseek-v4.1-flash-1017 gets its key the same fail-closed way as OpenRouter.",
+    "nonGoals": [
+      "Change SUBLLM_PROVIDER_ORDER or the deployed Heyasa runtime policy",
+      "Store or copy plaintext API keys outside process memory"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Extend the static Lockerless provider lease table with COMETAPI_API_KEY under two accepted entry names; the first available entry wins and each environment name is leased at most once.",
+      "components": [
+        {
+          "name": "subllm-credential-env",
+          "paths": [
+            "src/subllm/credential_env.py",
+            "tests/test_credential_env.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit; COMETAPI_API_KEY then again comes only from the process environment."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_credential_env.py"
+        ],
+        "evidence": "Loopback Lockerless tests lease the CometAPI key under either name, once, and strip a stale process key."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Governance and Wellman checks pass with 0 errors."
+      }
+    ]
+  }
+}

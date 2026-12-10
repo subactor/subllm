@@ -321,6 +321,112 @@ def test_lockerless_source_leases_provider_keys_and_strips_stale_process_keys() 
         "purpose": "subllm-provider-routing",
         "ttl": 60,
     }
+    assert "COMETAPI_API_KEY" not in merged
+
+
+def _lockerless_inventory_handler(
+    secret_names: list[str],
+    leased_values: dict[str, str],
+    recorded: list[tuple[str, dict[str, object]]],
+) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+        def _reply(self, payload: dict[str, object]) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            secrets = [{"name": name, "fields": ["api_key"]} for name in secret_names]
+            self._reply({"ok": True, "secrets": secrets})
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            recorded.append((self.path, json.loads(self.rfile.read(length).decode("utf-8"))))
+            secret = leased_values.get(self.path)
+            if secret is None:
+                self.send_error(404)
+                return
+            self._reply({"ok": True, "lease_id": "lease-c", "secret": secret, "expires_in_seconds": 60})
+
+    return Handler
+
+
+def test_lockerless_source_leases_cometapi_gateway_key_under_oqllm_name() -> None:
+    clear_lockerless_cache()
+    recorded: list[tuple[str, dict[str, object]]] = []
+    handler = _lockerless_inventory_handler(
+        ["cometapi"],
+        {"/api/v1/secrets/cometapi/lease": "test-cometapi-leased-value"},
+        recorded,
+    )
+    with _lockerless_test_server(handler) as base_url:
+        merged = merged_environment(
+            environ={
+                "SUBLLM_CREDENTIAL_SOURCE": "lockerless",
+                "SUBLLM_LOCKERLESS_BASE_URL": base_url,
+                "SUBLLM_LOCKERLESS_TOKEN": "test-lockerless-bearer-value",
+                "COMETAPI_API_KEY": "test-stale-cometapi-value",
+            }
+        )
+
+    assert merged["COMETAPI_API_KEY"] == "test-cometapi-leased-value"
+    assert recorded == [
+        (
+            "/api/v1/secrets/cometapi/lease",
+            {
+                "origin": "https://api.cometapi.com",
+                "field": "api_key",
+                "purpose": "subllm-provider-routing",
+                "ttl": 60,
+            },
+        )
+    ]
+
+
+def test_lockerless_source_prefers_host_named_cometapi_entry_and_leases_once() -> None:
+    clear_lockerless_cache()
+    recorded: list[tuple[str, dict[str, object]]] = []
+    handler = _lockerless_inventory_handler(
+        ["api.cometapi.com", "cometapi"],
+        {
+            "/api/v1/secrets/api.cometapi.com/lease": "test-host-named-value",
+            "/api/v1/secrets/cometapi/lease": "test-gateway-named-value",
+        },
+        recorded,
+    )
+    with _lockerless_test_server(handler) as base_url:
+        merged = merged_environment(
+            environ={
+                "SUBLLM_CREDENTIAL_SOURCE": "lockerless",
+                "SUBLLM_LOCKERLESS_BASE_URL": base_url,
+                "SUBLLM_LOCKERLESS_TOKEN": "test-lockerless-bearer-value",
+            }
+        )
+
+    assert merged["COMETAPI_API_KEY"] == "test-host-named-value"
+    assert [path for path, _ in recorded] == ["/api/v1/secrets/api.cometapi.com/lease"]
+
+
+def test_lockerless_source_strips_stale_cometapi_key_when_vault_has_none() -> None:
+    clear_lockerless_cache()
+    handler = _lockerless_inventory_handler([], {}, [])
+    with _lockerless_test_server(handler) as base_url:
+        merged = merged_environment(
+            environ={
+                "SUBLLM_CREDENTIAL_SOURCE": "lockerless",
+                "SUBLLM_LOCKERLESS_BASE_URL": base_url,
+                "SUBLLM_LOCKERLESS_TOKEN": "test-lockerless-bearer-value",
+                "COMETAPI_API_KEY": "test-stale-cometapi-value",
+            }
+        )
+
+    assert "COMETAPI_API_KEY" not in merged
 
 
 def test_lockerless_source_reads_credentials_file_and_caches_until_expiry(tmp_path: Path) -> None:
