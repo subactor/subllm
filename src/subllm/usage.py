@@ -152,7 +152,7 @@ def _ensure_journal_schema(db: sqlite3.Connection) -> None:
     columns = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
     if "event_key" not in columns:
         db.execute("ALTER TABLE attempts ADD COLUMN event_key TEXT")
-    for column in ("archive_id", "archive_day"):
+    for column in ("archive_id", "archive_day", "diagnostic_reason"):
         if column not in columns:
             db.execute(f"ALTER TABLE attempts ADD COLUMN {column} TEXT")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS attempts_event ON attempts(event_key)")
@@ -161,8 +161,8 @@ def _ensure_journal_schema(db: sqlite3.Connection) -> None:
 def _insert_attempt(db: sqlite3.Connection, row_values: tuple[Any, ...]) -> sqlite3.Cursor:
     return db.execute(
         "INSERT OR IGNORE INTO attempts(timestamp,request_id,application,function,provider,model,status,"
-        "diagnostic_code,duration_ms,input_tokens,output_tokens,event_key,archive_id,archive_day) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "diagnostic_code,duration_ms,input_tokens,output_tokens,event_key,archive_id,archive_day,"
+        "diagnostic_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         row_values,
     )
 
@@ -189,6 +189,7 @@ def record_attempt(
     event_key: str | None = None,
     archive_ref: dict[str, str] | None = None,
     strict: bool = False,
+    diagnostic_reason: str | None = None,
 ) -> bool:
     """Logging failure must never retry a paid request or replace its result."""
     from .audit import JournalReference, observe_journal
@@ -227,6 +228,7 @@ def record_attempt(
             hashlib.sha256(event_key.encode()).hexdigest() if event_key else None,
             reference["id"] if reference else None,
             reference["day"] if reference else None,
+            identifier(diagnostic_reason) if diagnostic_reason and status != "success" else None,
         )
         initialized_now = False
         with _usage_transaction(path, journal_key) as db:

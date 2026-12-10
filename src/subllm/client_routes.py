@@ -219,6 +219,7 @@ def _complete_route(
             started = time.monotonic()
             response = None
             diagnostic = None
+            reason = None
             attempt_error = None
             archive = begin_attempt(route, messages, response_format,
                                     request_id=request_id, timeout_seconds=timeout_seconds)
@@ -234,6 +235,7 @@ def _complete_route(
                 return replace(response, generation=reservation.scope.receipt())
             except Exception as exc:
                 attempt_error = exc
+                reason = getattr(exc, "reason", None)
                 active = ACTIVE_STREAM.get()
                 if active is not None:
                     response = response or getattr(exc, "partial_response", None)
@@ -267,7 +269,8 @@ def _complete_route(
                 record_attempt(request_id=request_id or uuid4().hex,
                                application=route.application, function=route.function,
                                provider=route.provider, model=route.wire_model,
-                               status=status, diagnostic_code=diagnostic, duration_ms=duration_ms, usage=usage)
+                               status=status, diagnostic_code=diagnostic, diagnostic_reason=reason,
+                               duration_ms=duration_ms, usage=usage)
 
 
 def _requested_model_routes(routes: list[ResolvedRoute], model: str | None) -> list[ResolvedRoute]:

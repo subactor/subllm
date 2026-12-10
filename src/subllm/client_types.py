@@ -64,10 +64,13 @@ class _RetryableAttemptError(CompletionError):
         outcome: str,
         provider_level: bool = True,
         diagnostic_code: str | None = None,
+        reason: str | None = None,
     ) -> None:
         super().__init__(message, diagnostic_code=diagnostic_code)
         self.outcome = outcome
         self.provider_level = provider_level
+        # A fixed identifier (e.g. quality.QUALITY_REASONS), never provider text.
+        self.reason = reason
 
 
 def _attempt_diagnostic_code(outcome: str) -> str:
