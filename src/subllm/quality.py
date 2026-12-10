@@ -10,12 +10,14 @@ from .errors import RESPONSE_QUALITY_CODE, CompletionError
 
 ResponseValidator = Callable[[CompletionResponse], bool]
 
+QUALITY_REASONS = frozenset({"empty", "incomplete", "invalid_json", "not_json_object", "task_acceptance"})
+
 
 def _reject(reason: str, *, outcome: str = "invalid_response") -> None:
     # Reasons are fixed identifiers. Never echo content, prompts or predicate errors.
     raise _RetryableAttemptError(
         f"response quality rejected: {reason}", outcome=outcome,
-        provider_level=False, diagnostic_code=RESPONSE_QUALITY_CODE,
+        provider_level=False, diagnostic_code=RESPONSE_QUALITY_CODE, reason=reason,
     )
 
 

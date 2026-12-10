@@ -1,0 +1,102 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-291",
+  "summary": "Journal the fixed quality-rejection reason for each provider attempt",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-291/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/client_routes.py",
+    "src/subllm/client_types.py",
+    "src/subllm/quality.py",
+    "src/subllm/usage.py",
+    "tests/test_quality_reason_journal.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "1ad06e68801de4af15d690a926386a0dc463179a",
+    "targetBranch": "main",
+    "outcome": "Each journaled provider attempt rejected by the response quality gate stores its fixed reason identifier (empty, incomplete, invalid_json, not_json_object, task_acceptance) in a new nullable attempts.diagnostic_reason column, so operators can tell why a model such as deepseek-v4.1-flash-1017 is rejected without storing content.",
+    "nonGoals": [
+      "Expose the reason in usage query/MCP projections",
+      "Change rejection rules or retry routing",
+      "Fix custom-provider tools passthrough (subactor/subllm#304)"
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 20,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 5,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "quality._reject attaches its fixed reason to _RetryableAttemptError.reason; client_routes passes it to record_attempt(diagnostic_reason=...); usage adds the nullable column through the existing additive ALTER migration and stores it only for failed attempts via the identifier() allowlist.",
+      "components": [
+        {
+          "name": "subllm-attempt-journal",
+          "paths": [
+            "src/subllm/quality.py",
+            "src/subllm/client_types.py",
+            "src/subllm/client_routes.py",
+            "src/subllm/usage.py",
+            "tests/test_quality_reason_journal.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [
+        {
+          "kind": "component-local-state",
+          "component": "subllm-attempt-journal",
+          "description": "Nullable attempts.diagnostic_reason column in the local usage journal, added by the existing additive migration; old rows stay NULL."
+        }
+      ],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit; the extra nullable column is ignored by the reverted code and needs no down-migration."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_quality_reason_journal.py tests/test_response_quality.py tests/test_usage.py"
+        ],
+        "evidence": "Rejected attempt journals invalid_json, success journals NULL, no content in the database, an old journal is migrated."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "pytest tests"
+        ],
+        "evidence": "Full suite passes."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "0 errors."
+      }
+    ]
+  }
+}
