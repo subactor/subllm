@@ -1,0 +1,82 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-290",
+  "summary": "Accept usage on the final OpenAI-compatible stream chunk (DeepSeek via CometAPI)",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-290/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/stream_protocol.py",
+    "tests/test_stream_protocol.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "36485000036f3b0d1deb77a9c50e997a3a26fd22",
+    "targetBranch": "main",
+    "outcome": "An OpenAI-compatible stream whose final chunk carries finish_reason and usage together (DeepSeek, e.g. deepseek-v4.1-flash-1017 via CometAPI) completes with final usage instead of SUBLLM-STREAM-PROVIDER-ERROR; usage before any finish_reason is still rejected.",
+    "nonGoals": [
+      "Forward tools/tool_choice for custom providers in non-stream completions (subactor/subllm#304, separate ticket)",
+      "Persist quality-rejection reasons in the attempt journal (separate ticket)"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxAffectedComponents": 1,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "In NativeStream._openai accept a usage object in the same chunk that set finish_reason; the guard keeps rejecting usage before any finish and any delta after finish.",
+      "components": [
+        {
+          "name": "subllm-stream-protocol",
+          "paths": [
+            "src/subllm/stream_protocol.py",
+            "tests/test_stream_protocol.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "git revert the commit; such streams then again end with SUBLLM-STREAM-PROVIDER-ERROR."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_stream_protocol.py tests/test_streaming.py tests/test_streaming_proxy.py"
+        ],
+        "evidence": "Finish+usage chunk completes with final usage; separate usage chunk still works; early usage and delta after finish still fail."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "./project/governance-check.sh",
+          "wellman check"
+        ],
+        "evidence": "Governance and Wellman checks pass with 0 errors."
+      }
+    ]
+  }
+}

@@ -158,7 +158,10 @@ class NativeStream:
                     raise StreamProtocolError("invalid finish reason")
                 self.finish_reason = choice["finish_reason"]
         if raw.get("usage") is not None:
-            if choices or not self.finish_reason:
+            # OpenAI sends usage in a separate empty-choices chunk; DeepSeek (and
+            # gateways such as CometAPI) put it in the chunk carrying finish_reason.
+            # Both are final: a usage frame before any finish is still rejected.
+            if not self.finish_reason:
                 raise StreamProtocolError("usage before finish")
             self.usage = _counts(raw["usage"])
             self.final_usage = True
