@@ -1,0 +1,75 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-292",
+  "summary": "Record the DeepSeek V4.1 Flash 1017 rollout via oqllm and CometAPI",
+  "workstream": "integration",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-292/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "docs/README.md",
+    "docs/analysis/oqllm-deepseek-1017-rollout.md"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "3917dbaeb57cfa5258d9d8339b85c1da7d4bf49b",
+    "targetBranch": "main",
+    "outcome": "docs/analysis/oqllm-deepseek-1017-rollout.md records the DeepSeek V4.1 Flash 1017 rollout via oqllm and CometAPI (PRs #303/#305/#306, proxy promotion, Heyasa and Coding Agent configuration, limits and rollback) and is indexed in docs/README.md.",
+    "nonGoals": [
+      "Change code or runtime configuration",
+      "Decide tools passthrough (#304)"
+    ],
+    "complexity": "XS",
+    "estimatedMinutes": 10,
+    "budgets": {
+      "maxImplementationFiles": 2,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Repository-scoped wellmanifest.docs analysis owned by subactor/subllm; placement prepared with docs check --prepare and verified with --deliverable.",
+      "components": [
+        {
+          "name": "subllm-docs",
+          "paths": [
+            "docs/analysis/oqllm-deepseek-1017-rollout.md",
+            "docs/README.md"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the commit; the document and its index line disappear."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python3 wellmanifest/docs/docs/standard/check.py --root . --standard-revision <docs.json> --base <origin/main> --deliverable docs/analysis/oqllm-deepseek-1017-rollout.md",
+          "./project/governance-check.sh"
+        ],
+        "evidence": "docs check ok: true; governance GOV-PASS."
+      }
+    ]
+  }
+}
