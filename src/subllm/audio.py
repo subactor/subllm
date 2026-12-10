@@ -133,6 +133,21 @@ _REMOTE_OPTIONS = {"stt": frozenset({"language", "temperature", "initial_prompt"
 _NODE_OPTIONS = {"stt": frozenset({"language"}), "tts": frozenset({"language", "speed"})}
 _NODE_SAMPLE_RATE = 16000
 _LOCAL_ENGINES = {"stt": "faster-whisper", "tts": "piper"}
+_LOCAL_FAMILY = {"stt": frozenset({"faster-whisper", "vosk"}), "tts": frozenset({"piper"})}
+
+
+def local_redirect(role):
+    """Engine that serves explicit local-engine requests on a host without local voice, or None.
+
+    ``SUBLLM_STT_LOCAL_REDIRECT``/``SUBLLM_TTS_LOCAL_REDIRECT`` name a non-local engine (``remote``
+    or ``openai``); unset keeps explicit local engines local. Invalid values fail closed.
+    """
+    value = os.environ.get("SUBLLM_" + role.upper() + "_LOCAL_REDIRECT", "").strip()
+    if not value:
+        return None
+    if value not in PARAMETERS[role]["engine"] or value in _LOCAL_FAMILY[role]:
+        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "The configured local speech redirect is not supported", 503)
+    return value
 
 
 def default_engine(role):
@@ -148,7 +163,11 @@ def default_engine(role):
 def _select_engine(role, payload, options):
     """Return (engine, model, options); host-defaulted remote calls get remote model and options."""
     explicit = options.pop("engine", None)
-    engine = explicit or default_engine(role)
+    redirect = local_redirect(role) if explicit in _LOCAL_FAMILY[role] else None
+    if redirect:
+        # The host serves no local voice: the request is handled like a host-defaulted one.
+        explicit = None
+    engine = redirect or explicit or default_engine(role)
     model = payload.get("model")
     if engine == "openai" and explicit is None:
         options = {k: v for k, v in options.items() if k in _REMOTE_OPTIONS[role] or k == "timeout"}
@@ -178,6 +197,13 @@ def speech_capabilities():
         except SpeechError:
             defaults[role] = "invalid"
     result["default_engines"] = defaults
+    redirects = {}
+    for role in ("stt", "tts"):
+        try:
+            redirects[role] = local_redirect(role)
+        except SpeechError:
+            redirects[role] = "invalid"
+    result["local_redirect"] = redirects
     return result
 
 
