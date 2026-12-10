@@ -272,6 +272,10 @@ def parse_keep_alive(value, default=90):
     raise ValueError("keep_alive must be 0-300 seconds or a duration such as '90s' or '5m'")
 
 
+_WARMUP_QUESTIONS = {"ready": {"type": "noul", "instructions": "Is the decision model ready?",
+                               "criteria": {"true": "The statement is true.", "false": "The statement is false."}}}
+
+
 def warmup(model=None, *, base_url=None, keep_alive=300, timeout_seconds=MAX_LOCAL_DECISION_TIMEOUT):
     """SUB-03: load a local decision model into memory and report how long loading took."""
     model = resolve_decision_model(model)
@@ -281,9 +285,14 @@ def warmup(model=None, *, base_url=None, keep_alive=300, timeout_seconds=MAX_LOC
         raise ValueError("Invalid bounded warmup timeout")
     keep_alive = parse_keep_alive(keep_alive)
     started = time.monotonic()
-    body = json.dumps({"model": model, "prompt": "", "stream": False, "keep_alive": keep_alive}).encode("utf-8")
-    data = _post(url.rsplit("/v1/systemone", 1)[0] + "/api/generate", body, timeout_seconds)
-    load_ns = data.get("load_duration") if isinstance(data, dict) else None
+    # Ollama rejects /api/generate for decision-capability models ("does not support generate"),
+    # so the model is loaded with one native System One question it can always answer.
+    body = json.dumps({"model": model, "state": "warmup", "questions": _WARMUP_QUESTIONS,
+                       "keep_alive": keep_alive}).encode("utf-8")
+    data = _post(url, body, timeout_seconds)
+    if not isinstance(data, dict) or not isinstance(data.get("answers"), dict) or "ready" not in data["answers"]:
+        raise DecisionError("Decision model warmup returned no System One answer", outcome="invalid_response")
+    load_ns = data.get("load_duration")
     return {"model": model, "provider": "ollama", "keep_alive": keep_alive,
             "load_duration_ms": round(load_ns / 1e6) if isinstance(load_ns, (int, float)) else None,
             "duration_ms": round((time.monotonic() - started) * 1000)}
