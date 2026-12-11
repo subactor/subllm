@@ -108,7 +108,7 @@ def test_providers_reports_effective_public_settings(capsys) -> None:
         "priority": 20,
     }
     assert payload["providers"]["zai"] == {
-        "default_model": "glm-5.3",
+        "default_model": "glm-5.4",
         "enabled": True,
         "priority": 0,
     }

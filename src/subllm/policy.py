@@ -126,6 +126,10 @@ _BASE_MODELS = MappingProxyType(
             id="glm-5.4",
             providers=_provider_models(
                 zai=ProviderModelSpec(litellm_model="zai/glm-5.4", wire_model="glm-5.4"),
+                openrouter=ProviderModelSpec(
+                    litellm_model="openrouter/z-ai/glm-5.4",
+                    wire_model="z-ai/glm-5.4",
+                ),
             ),
         ),
         "z-ai/glm-5.3": ModelSpec(
@@ -817,8 +821,11 @@ APPLICATIONS = MappingProxyType(
 # Shared planning and execution defaults prefer direct Z.AI GLM 5.3. Cursor and
 # OpenRouter remain declared fallbacks. The runtime executor may advance only
 # through this exact list after a bounded retryable attempt failure.
+# GLM 5.4 is the default Z.AI model for every route (owner decision 2026-12-11); GLM 5.3 stays
+# directly behind it as the Z.AI fallback, ahead of GLM 5.3 Flash.
 _DEFAULT = (
-    RouteCandidate(provider="zai", model="glm-5.3"),
+    RouteCandidate(provider="zai", model="glm-5.4"),
+    RouteCandidate(provider="zai", model="glm-5.3", priority_offset=1),
     RouteCandidate(provider="zai", model="glm-5.3-flash", priority_offset=2),
     RouteCandidate(provider="cursor", model="gpt-5.6-sol"),
     RouteCandidate(provider="cursor", model="grok-4.6", priority_offset=5),
@@ -845,7 +852,8 @@ _BOUNDED = tuple(
 # Role-specific OpenRouter fallbacks are selected from the current benchmark:
 # GLM 5.3 for repair structured JSON; GLM 5.3 Flash for validator review.
 _REPAIR = (
-    RouteCandidate(provider="zai", model="glm-5.3"),
+    RouteCandidate(provider="zai", model="glm-5.4"),
+    RouteCandidate(provider="zai", model="glm-5.3", priority_offset=1),
     RouteCandidate(provider="zai", model="glm-5.3-flash", priority_offset=2),
     RouteCandidate(provider="cursor", model="gpt-5.6-sol"),
     RouteCandidate(provider="cursor", model="grok-4.6", priority_offset=5),
@@ -863,7 +871,8 @@ _REPAIR = (
 _VALIDATOR = (
     # Operator opt-in only; disabled by default, including older policy files.
     RouteCandidate(provider="cursor-cli", model="cursor-auto"),
-    RouteCandidate(provider="zai", model="glm-5.3"),
+    RouteCandidate(provider="zai", model="glm-5.4"),
+    RouteCandidate(provider="zai", model="glm-5.3", priority_offset=1),
     RouteCandidate(provider="zai", model="glm-5.3-flash", priority_offset=2),
     RouteCandidate(provider="cursor", model="gpt-5.6-sol"),
     RouteCandidate(provider="cursor", model="grok-4.6", priority_offset=5),
@@ -888,22 +897,15 @@ _KORU = _DEFAULT + (
 _KORU_EXECUTOR = _KORU + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
 _KORU_DSL = _BOUNDED + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),) + _KORU[len(_DEFAULT):]
 _HEYASA = _DEFAULT + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
-# Supervisor assessments prefer GLM 5.4 on the Z.AI coding plan (verified 2026-12-10); GLM 5.3 stays the
-# Z.AI fallback ahead of GLM 5.3 Flash. Other routes keep GLM 5.3.
-_BOUNDED_ZAI_GLM_53 = next(c for c in _BOUNDED if c.provider == "zai" and c.model == "glm-5.3")
-_SUPERVISOR_ASSESSMENT = (
-    replace(_BOUNDED_ZAI_GLM_53, model="glm-5.4"),
-    replace(_BOUNDED_ZAI_GLM_53, priority_offset=_BOUNDED_ZAI_GLM_53.priority_offset + 1),
-    *(c for c in _BOUNDED if c is not _BOUNDED_ZAI_GLM_53),
-    RouteCandidate(provider="codex-cli", model="gpt-6-luna"),
-)
+_SUPERVISOR_ASSESSMENT = _BOUNDED + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
 _AUTONOM_LOCAL = (RouteCandidate(provider="ollama", model="qwen3-coder:30b"),)
 
 _CODING = (
     # Explicit operator routing can select the CLI without changing API routes.
     # Keep this behind existing providers when no provider order is supplied.
     RouteCandidate(provider="codex-cli", priority_offset=100),
-    RouteCandidate(provider="zai", model="glm-5.3"),
+    RouteCandidate(provider="zai", model="glm-5.4"),
+    RouteCandidate(provider="zai", model="glm-5.3", priority_offset=1),
     RouteCandidate(provider="zai", model="glm-5.3-flash", priority_offset=2),
     RouteCandidate(provider="cursor", model="gpt-5.6-sol"),
     RouteCandidate(provider="cursor", model="grok-4.6", priority_offset=5),
@@ -939,7 +941,8 @@ _VISION = (
 _SZEPTNIK = (
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="codex", model="gpt-6.1-terra", priority_offset=2),
-    RouteCandidate(provider="zai", model="glm-5.3", priority_offset=10),
+    RouteCandidate(provider="zai", model="glm-5.4", priority_offset=10),
+    RouteCandidate(provider="zai", model="glm-5.3", priority_offset=11),
     RouteCandidate(provider="zai", model="glm-5.3-flash", priority_offset=12),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash", priority_offset=20),
 )

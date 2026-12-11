@@ -50,7 +50,7 @@ def test_semantically_wrong_answer_changes_model_and_keeps_paid_usage(monkeypatc
     result = complete("todo2code", "semantic", MESSAGES, environ=ENV,
                       response_format={"type": "json_object"},
                       quality_gate=lambda r: json.loads(r.content).get("ids") == ["T1"])
-    assert calls == ["glm-5.3", "glm-5.3-flash"]
+    assert calls == ["glm-5.4", "glm-5.3"]
     assert json.loads(result.content) == {"ids": ["T1"]}
     assert [a.outcome for a in result.attempts] == ["quality_rejected", "success"]
     assert result.attempts[0].diagnostic_code == RESPONSE_QUALITY_CODE
@@ -58,8 +58,8 @@ def test_semantically_wrong_answer_changes_model_and_keeps_paid_usage(monkeypatc
         rows = db.execute(
             "select model,status,diagnostic_code,input_tokens,output_tokens from attempts order by id",
         ).fetchall()
-    assert rows == [("glm-5.3", "error", RESPONSE_QUALITY_CODE, 40, 10),
-                    ("glm-5.3-flash", "success", None, 40, 10)]
+    assert rows == [("glm-5.4", "error", RESPONSE_QUALITY_CODE, 40, 10),
+                    ("glm-5.3", "success", None, 40, 10)]
 
 
 def test_invalid_json_changes_model_without_an_optional_predicate(monkeypatch):
@@ -71,7 +71,7 @@ def test_invalid_json_changes_model_without_an_optional_predicate(monkeypatch):
 
     monkeypatch.setattr(client_routes, "_invoke_route", invoke)
     result = complete("todo2code", "semantic", MESSAGES, environ=ENV, response_format={"type": "json_object"})
-    assert result.model == "glm-5.3-flash" and len(calls) == 2
+    assert result.model == "glm-5.3" and len(calls) == 2
 
 
 def test_validator_exception_is_not_misclassified_as_model_degradation(monkeypatch):
@@ -87,7 +87,7 @@ def test_validator_exception_is_not_misclassified_as_model_degradation(monkeypat
     monkeypatch.setattr(client_routes, "_invoke_route", invoke)
     with pytest.raises(CompletionError, match="task quality validator failed") as raised:
         complete("todo2code", "semantic", MESSAGES, environ=ENV, quality_gate=broken)
-    assert calls == ["glm-5.3"]
+    assert calls == ["glm-5.4"]
     assert "private" not in str(raised.value)
 
 

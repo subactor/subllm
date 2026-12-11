@@ -19,16 +19,16 @@ def test_direct_zai_is_selected_when_all_credentials_exist() -> None:
         "repair-agent",
         "repair-plan",
         environ={
-            "CURSOR_API_KEY": "cursor_test-not-a-secret",
-            "ZAI_API_KEY": "key-id.signature",
-            "OPENROUTER_API_KEY": "openrouter-secret",
+            "CURSOR_API_KEY": "test-cursor-not-a-secret",
+            "ZAI_API_KEY": "test-key-id.signature",
+            "OPENROUTER_API_KEY": "test-openrouter-secret",
         },
     )
     assert route.provider == "zai"
-    assert route.model == "glm-5.3"
+    assert route.model == "glm-5.4"
     assert route.transport == "openai-compatible"
-    assert route.wire_model == "glm-5.3"
-    assert route.litellm_model == "zai/glm-5.3"
+    assert route.wire_model == "glm-5.4"
+    assert route.litellm_model == "zai/glm-5.4"
 
 
 def test_openrouter_never_owns_gpt_sol() -> None:
@@ -36,7 +36,7 @@ def test_openrouter_never_owns_gpt_sol() -> None:
     route = resolve(
         "repair-agent",
         "repair-plan",
-        environ={"OPENROUTER_API_KEY": "openrouter-secret"},
+        environ={"OPENROUTER_API_KEY": "test-openrouter-secret"},
     )
     assert route.provider == "openrouter"
     assert route.model == "glm-5.3"
@@ -48,17 +48,17 @@ def test_zai_is_selected_when_cursor_missing_and_zai_valid() -> None:
     route = resolve(
         "doctor-agent",
         "repair-proposal",
-        environ={"ZAI_API_KEY": "key-id.signature", "OPENROUTER_API_KEY": "openrouter-secret"},
+        environ={"ZAI_API_KEY": "test-key-id.signature", "OPENROUTER_API_KEY": "test-openrouter-secret"},
     )
     assert route.provider == "zai"
-    assert route.model == "glm-5.3"
+    assert route.model == "glm-5.4"
 
 
 def test_szeptnik_voice_route_uses_application_identity() -> None:
     route = resolve(
         "szeptnik-one",
         "voice-programming",
-        environ={"OPENROUTER_API_KEY": "openrouter-secret"},
+        environ={"OPENROUTER_API_KEY": "test-openrouter-secret"},
     )
     assert route.provider == "openrouter"
     assert route.application_name == "Szeptnik One"
@@ -71,8 +71,8 @@ def test_zai_key_with_duplicate_id_falls_back_to_openrouter() -> None:
         "doctor-agent",
         "repair-proposal",
         environ={
-            "ZAI_API_KEY": "key-id.key-id.signature",
-            "OPENROUTER_API_KEY": "openrouter-secret",
+            "ZAI_API_KEY": "test-key-id.key-id.signature",
+            "OPENROUTER_API_KEY": "test-openrouter-secret",
         },
     )
     assert route.provider == "openrouter"
@@ -84,8 +84,8 @@ def test_openrouter_is_selected_when_zai_key_is_incomplete() -> None:
         "repair-agent",
         "repair-plan",
         environ={
-            "ZAI_API_KEY": "key-id.ADD_SIGNATURE_SECRET",
-            "OPENROUTER_API_KEY": "openrouter-secret",
+            "ZAI_API_KEY": "test-key-id.ADD_SIGNATURE_SECRET",
+            "OPENROUTER_API_KEY": "test-openrouter-secret",
         },
     )
     assert route.provider == "openrouter"
@@ -97,7 +97,7 @@ def test_openrouter_request_carries_application_identity() -> None:
     route = resolve(
         "validator-agent",
         "patch-review",
-        environ={"OPENROUTER_API_KEY": "openrouter-secret"},
+        environ={"OPENROUTER_API_KEY": "test-openrouter-secret"},
     )
     kwargs = route.litellm_kwargs()
 
@@ -133,7 +133,7 @@ def test_todo2code_semantic_route_prefers_zai_without_cursor() -> None:
     fields = route.provider_request_fields()
 
     assert route.provider == "zai"
-    assert route.wire_model == "glm-5.3"
+    assert route.wire_model == "glm-5.4"
     assert route.application_url == "https://github.com/autogrammar/todo2code"
     assert fields["user_id"] == "todo2code"
 
@@ -154,14 +154,14 @@ def test_koru_routes_prefer_direct_zai_model_by_role(function: str) -> None:
         "koru-agent",
         function,
         environ={
-            "CURSOR_API_KEY": "cursor_test-not-a-secret",
-            "ZAI_API_KEY": "id.signature",
-            "OPENROUTER_API_KEY": "openrouter-secret",
+            "CURSOR_API_KEY": "test-cursor-not-a-secret",
+            "ZAI_API_KEY": "test-id.signature",
+            "OPENROUTER_API_KEY": "test-openrouter-secret",
         },
     )
 
     assert route.provider == "zai"
-    expected = "glm-5.3"
+    expected = "glm-5.4"
     assert route.model == expected
     assert route.transport == "openai-compatible"
     assert route.application_name == "Koru"
@@ -174,11 +174,11 @@ def test_c2004_routes_use_c2004_identity(function: str) -> None:
     route = resolve(
         "c2004-system",
         function,
-        environ={"ZAI_API_KEY": "id.signature", "OPENROUTER_API_KEY": "openrouter-secret"},
+        environ={"ZAI_API_KEY": "test-id.signature", "OPENROUTER_API_KEY": "test-openrouter-secret"},
     )
 
     assert route.provider == "zai"
-    assert route.model == "glm-5.3"
+    assert route.model == "glm-5.4"
     assert route.application_name == "C2004"
     assert route.application_url == "https://github.com/maskservice/c2004"
 
@@ -187,7 +187,7 @@ def test_koru_routes_fall_back_to_openrouter_without_zai_or_cursor() -> None:
     route = resolve(
         "koru-agent",
         "planning-assistant",
-        environ={"OPENROUTER_API_KEY": "openrouter-secret"},
+        environ={"OPENROUTER_API_KEY": "test-openrouter-secret"},
     )
     assert route.provider == "openrouter"
     assert route.model == "glm-5.3-flash"
@@ -195,11 +195,11 @@ def test_koru_routes_fall_back_to_openrouter_without_zai_or_cursor() -> None:
 
 @pytest.mark.parametrize("function", ("preprocess", "execute"))
 def test_prellm_routes_use_public_application_identity(function: str) -> None:
-    route = resolve("prellm", function, environ={"ZAI_API_KEY": "id.signature"})
+    route = resolve("prellm", function, environ={"ZAI_API_KEY": "test-id.signature"})
     fields = route.provider_request_fields(request_id=f"prellm-{function}-request")
 
     assert route.provider == "zai"
-    assert route.model == "glm-5.3"
+    assert route.model == "glm-5.4"
     assert route.application_name == "PreLLM"
     assert route.application_url == "https://github.com/semcod/prellm"
     assert fields["user_id"] == "prellm"
@@ -218,6 +218,7 @@ def test_available_routes_skips_cursor_without_key() -> None:
         environ={"ZAI_API_KEY": "id.secret", "OPENROUTER_API_KEY": "or-key"},
     )
     assert [(route.provider, route.model) for route in routes] == [
+        ("zai", "glm-5.4"),
         ("zai", "glm-5.3"),
         ("zai", "glm-5.3-flash"),
         ("openrouter", "glm-5.3-flash"),
@@ -230,12 +231,13 @@ def test_available_routes_prefers_direct_zai_when_all_keys_are_present() -> None
         "validator-agent",
         "patch-review",
         environ={
-            "CURSOR_API_KEY": "cursor_test-not-a-secret",
+            "CURSOR_API_KEY": "test-cursor-not-a-secret",
             "ZAI_API_KEY": "id.secret",
             "OPENROUTER_API_KEY": "or-key",
         },
     )
     assert [(route.provider, route.model) for route in routes] == [
+        ("zai", "glm-5.4"),
         ("zai", "glm-5.3"),
         ("zai", "glm-5.3-flash"),
         ("openrouter", "glm-5.3-flash"),
@@ -246,17 +248,17 @@ def test_available_routes_prefers_direct_zai_when_all_keys_are_present() -> None
 def test_credential_source_matrix_selects_expected_provider_model(enabled_cursor_policy) -> None:
     """Z.AI / OpenRouter / Cursor key isolation → optimal model per source."""
     cases = (
-        ({"ZAI_API_KEY": "key-id.signature"}, "zai", "glm-5.3"),
-        ({"OPENROUTER_API_KEY": "openrouter-secret"}, "openrouter", "glm-5.3"),
-        ({"CURSOR_API_KEY": "cursor_test-not-a-secret"}, "cursor", "gpt-5.6-sol"),
+        ({"ZAI_API_KEY": "test-key-id.signature"}, "zai", "glm-5.4"),
+        ({"OPENROUTER_API_KEY": "test-openrouter-secret"}, "openrouter", "glm-5.3"),
+        ({"CURSOR_API_KEY": "test-cursor-not-a-secret"}, "cursor", "gpt-5.6-sol"),
         (
             {
-                "CURSOR_API_KEY": "cursor_test-not-a-secret",
-                "ZAI_API_KEY": "key-id.signature",
-                "OPENROUTER_API_KEY": "openrouter-secret",
+                "CURSOR_API_KEY": "test-cursor-not-a-secret",
+                "ZAI_API_KEY": "test-key-id.signature",
+                "OPENROUTER_API_KEY": "test-openrouter-secret",
             },
             "zai",
-            "glm-5.3",
+            "glm-5.4",
         ),
     )
     for environ, provider, model in cases:
@@ -275,7 +277,7 @@ def test_cursor_grok_is_second_candidate_not_openrouter(enabled_cursor_policy) -
     routes = available_routes(
         "doctor-agent",
         "repair-proposal",
-        environ={"CURSOR_API_KEY": "cursor_test-not-a-secret"},
+        environ={"CURSOR_API_KEY": "test-cursor-not-a-secret"},
     )
     assert [(r.provider, r.model, r.wire_model) for r in routes] == [
         ("cursor", "gpt-5.6-sol", "gpt-5.6-sol"),

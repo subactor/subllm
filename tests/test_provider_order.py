@@ -19,13 +19,13 @@ def test_resolve_prefers_direct_zai_when_all_credentials_are_available() -> None
         "doctor-agent",
         "repair-proposal",
         environ={
-            "CURSOR_API_KEY": "cursor_test-not-a-secret",
-            "ZAI_API_KEY": "id.signature",
-            "OPENROUTER_API_KEY": "openrouter-secret",
+            "CURSOR_API_KEY": "test-cursor-not-a-secret",
+            "ZAI_API_KEY": "test-id.signature",
+            "OPENROUTER_API_KEY": "test-openrouter-secret",
         },
     )
     assert route.provider == "zai"
-    assert route.model == "glm-5.3"
+    assert route.model == "glm-5.4"
     assert ORDERABLE_PROVIDER_IDS == (
         "zai", "agy", "codex", "claude", "cursor", "ollama", "openrouter", "codex-cli", "claude-cli", "agy-cli",
         "cursor-cli", "minis",
@@ -34,9 +34,9 @@ def test_resolve_prefers_direct_zai_when_all_credentials_are_available() -> None
 
 def test_default_order_puts_direct_zai_first_when_key_present() -> None:
     environ = {
-        "CURSOR_API_KEY": "cursor_test-not-a-secret",
-        "ZAI_API_KEY": "id.signature",
-        "OPENROUTER_API_KEY": "openrouter-secret",
+        "CURSOR_API_KEY": "test-cursor-not-a-secret",
+        "ZAI_API_KEY": "test-id.signature",
+        "OPENROUTER_API_KEY": "test-openrouter-secret",
     }
     assert provider_order(environ=environ) == ("zai", "cursor", "openrouter")
     assert available_provider_order(environ=environ) == ("zai", "cursor", "openrouter")
@@ -44,15 +44,15 @@ def test_default_order_puts_direct_zai_first_when_key_present() -> None:
 
 def test_default_order_keeps_zai_then_openrouter_without_cursor_key() -> None:
     environ = {
-        "ZAI_API_KEY": "id.signature",
-        "OPENROUTER_API_KEY": "openrouter-secret",
+        "ZAI_API_KEY": "test-id.signature",
+        "OPENROUTER_API_KEY": "test-openrouter-secret",
     }
     assert provider_order(environ=environ) == ("zai", "openrouter")
     assert available_provider_order(environ=environ) == ("zai", "openrouter")
 
 
 def test_placeholder_cursor_key_does_not_enable_cursor_in_default_order() -> None:
-    assert provider_order(environ={"CURSOR_API_KEY": "PLACEHOLDER", "ZAI_API_KEY": "id.signature"}) == (
+    assert provider_order(environ={"CURSOR_API_KEY": "PLACEHOLDER", "ZAI_API_KEY": "test-id.signature"}) == (
         "zai",
         "openrouter",
     )
@@ -60,9 +60,9 @@ def test_placeholder_cursor_key_does_not_enable_cursor_in_default_order() -> Non
 
 def test_explicit_order_reorders_resolve_candidates() -> None:
     environ = {
-        "CURSOR_API_KEY": "cursor_test-not-a-secret",
-        "ZAI_API_KEY": "id.signature",
-        "OPENROUTER_API_KEY": "openrouter-secret",
+        "CURSOR_API_KEY": "test-cursor-not-a-secret",
+        "ZAI_API_KEY": "test-id.signature",
+        "OPENROUTER_API_KEY": "test-openrouter-secret",
         SUBLLM_PROVIDER_ORDER: "openrouter,zai",
     }
     assert provider_order(environ=environ) == ("openrouter", "zai")
@@ -70,6 +70,7 @@ def test_explicit_order_reorders_resolve_candidates() -> None:
     assert route.provider == "openrouter"
     assert [item.provider for item in available_routes("doctor-agent", "repair-proposal", environ=environ)] == [
         "openrouter",
+        "zai",
         "zai",
         "zai",
     ]

@@ -178,6 +178,7 @@ def test_cooling_providers_are_not_retried_by_the_next_process() -> None:
     assert [route.provider for route in order_by_health(routes, now=161.0)] == [
         "zai",
         "zai",
+        "zai",
         "openrouter",
     ]
 
@@ -329,4 +330,4 @@ def test_last_resort_prefers_fewer_consecutive_failures_over_thrashing_providers
     record_failure("openrouter", reason="timeout", latency_seconds=12.0, policy=_POLICY, now=105.0)
 
     probed = order_with_last_resort(routes, now=106.0)
-    assert [route.provider for route in probed] == ["openrouter", "zai", "zai"]
+    assert [route.provider for route in probed] == ["openrouter", "zai", "zai", "zai"]
