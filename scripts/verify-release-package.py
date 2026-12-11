@@ -32,7 +32,7 @@ REPRESENTATIVE_ROUTES: tuple[tuple[str, str], ...] = (
     ("autogrammar-testql", "generate"),
 )
 EXPECTED_ROUTE_PROVIDER = "zai"
-EXPECTED_ROUTE_MODEL = "glm-5.3"
+EXPECTED_ROUTE_MODEL = "glm-5.4"
 DEFAULT_MAX_DAILY_PUBLICATIONS = 5
 PROCACHE_PACKAGE = "subactor-procache"
 
