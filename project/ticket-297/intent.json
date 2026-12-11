@@ -1,0 +1,63 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-297",
+  "summary": "Shard large code-context file inventory rows within the page budget",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P2",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-297/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/code_context_limits.py",
+    "src/subllm/code_context_selection.py",
+    "tests/test_code_context.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "4189c07bfc0dac6a879f5621c2d7e4e07542524b",
+    "targetBranch": "main",
+    "outcome": "Shard oversized code-context file inventory rows into bounded rows that share one path, so large files such as worker.py no longer fail code-context selection with code2dsl single record exceeds query budget.",
+    "nonGoals": [
+      "No change to PAGE_BYTES, MAX_SELECTED, MAX_PAGES or the extraction budgets.",
+      "No change to the edit contract, record IDs or canonical edit operations.",
+      "No new runtime dependency, provider or credential change."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 45,
+    "budgets": {
+      "maxImplementationFiles": 2,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Keep file-level selection semantics and split only an oversized aggregate file row into deterministic symbol chunks that share the same path; files whose row already fits keep the existing file:<index> shape.",
+      "components": [
+        {"name": "subllm", "paths": ["src/subllm/code_context_selection.py", "tests/test_code_context.py"]}
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {"impact": "none", "states": [], "evidence": []},
+      "rollback": "Revert the file_inventory row-sharding change and its regression test; no data, runtime or interface migration is required."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {"criterion": "AC-1", "commands": ["python -m pytest tests/test_code_context.py -q -k large_file_inventory"], "evidence": "Owner continuation request on 2026-12-11; bounded application scope with no new dependency."},
+      {"criterion": "AC-2", "commands": ["python -m pytest tests/test_code_context.py -q -k large_file_inventory"], "evidence": "Large file rows are sharded so every inventory record fits PAGE_BYTES and pages() no longer raises."},
+      {"criterion": "AC-3", "commands": ["python -m pytest tests/test_code_context.py -q -k large_file_inventory"], "evidence": "Sharding preserves every symbol, the shared path, unique local IDs and deterministic ordering."},
+      {"criterion": "AC-4", "commands": ["python -m pytest tests/test_code_context.py -q"], "evidence": "New regression test and the existing code-context tests pass."}
+    ]
+  }
+}

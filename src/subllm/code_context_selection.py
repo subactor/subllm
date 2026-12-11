@@ -14,18 +14,49 @@ def file_kinds(context: CodeContext) -> list[str]:
     return sorted({r['statement']['kind'] for r in context.records})
 
 
+def _file_row(index: int, path: str, records: list[dict], kind_indexes: dict[str, int],
+              symbols: list[str], suffix: str = '') -> dict:
+    # These local selection references never replace canonical edit IDs.
+    return {
+        'id': f'file:{index}{suffix}',
+        'file': [path, len(records), sorted({kind_indexes[r['statement']['kind']] for r in records}), symbols],
+    }
+
+
+def _file_rows(index: int, path: str, records: list[dict], kind_indexes: dict[str, int]) -> list[dict]:
+    symbols = sorted({r['source']['symbol'] for r in records if r['source'].get('symbol')})
+    row = _file_row(index, path, records, kind_indexes, symbols)
+    if len(encode(row).encode()) + 3 <= PAGE_BYTES:
+        return [row]
+    base = _file_row(index, path, records, kind_indexes, [])
+    base_bytes = len(encode(base).encode())
+    rows: list[dict] = []
+    chunk: list[str] = []
+    chunk_bytes = base_bytes
+    for symbol in symbols:
+        symbol_bytes = len(encode(symbol).encode())
+        addition = symbol_bytes if not chunk else symbol_bytes + 1
+        if chunk and chunk_bytes + addition + 3 > PAGE_BYTES:
+            rows.append(_file_row(index, path, records, kind_indexes, chunk, f':{len(rows)}'))
+            chunk, chunk_bytes = [symbol], base_bytes + symbol_bytes
+        else:
+            chunk.append(symbol)
+            chunk_bytes += addition
+    if chunk or not rows:
+        rows.append(_file_row(index, path, records, kind_indexes, chunk, f':{len(rows)}'))
+    return rows
+
+
 def file_inventory(context: CodeContext) -> list[dict]:
-    """Compact rows: path, record count, kind-catalog indexes and all symbols."""
+    """Compact rows: path, record count, kind-catalog indexes and bounded symbol chunks."""
     kind_indexes = {kind: index for index, kind in enumerate(file_kinds(context))}
     grouped: dict[str, list[dict]] = {}
     for record in context.records:
         grouped.setdefault(record['source']['path'], []).append(record)
-    return [{
-        # These local selection references never replace canonical edit IDs.
-        'id': f'file:{index}',
-        'file': [path, len(records), sorted({kind_indexes[r['statement']['kind']] for r in records}),
-                 sorted({r['source']['symbol'] for r in records if r['source'].get('symbol')})],
-    } for index, (path, records) in enumerate(sorted(grouped.items()))]
+    rows: list[dict] = []
+    for index, (path, records) in enumerate(sorted(grouped.items())):
+        rows.extend(_file_rows(index, path, records, kind_indexes))
+    return rows
 
 
 def pages(records: list[dict[str, Any]], budget: int = PAGE_BYTES) -> list[list[dict[str, Any]]]:
@@ -86,6 +117,7 @@ def select_code_context(context: CodeContext, prompt: str, query: Callable[..., 
                          'one file, not an edit ID. '
                          'The file row columns are [path, canonical record count, kind indexes, symbols]. '
                          'Kind indexes reference the shared file_kinds array. '
+                         'A large file may span several rows sharing one path; together they list its symbols. '
                          'Select only files needed for the task; their detailed DSL records will follow.',
                          file_kinds(context))
             paths.update(paths_by_id[i] for i in ids)
