@@ -122,6 +122,12 @@ _BASE_MODELS = MappingProxyType(
                 ),
             ),
         ),
+        "glm-5.4": ModelSpec(
+            id="glm-5.4",
+            providers=_provider_models(
+                zai=ProviderModelSpec(litellm_model="zai/glm-5.4", wire_model="glm-5.4"),
+            ),
+        ),
         "z-ai/glm-5.3": ModelSpec(
             id="z-ai/glm-5.3",
             providers=_provider_models(
@@ -882,7 +888,15 @@ _KORU = _DEFAULT + (
 _KORU_EXECUTOR = _KORU + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
 _KORU_DSL = _BOUNDED + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),) + _KORU[len(_DEFAULT):]
 _HEYASA = _DEFAULT + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
-_SUPERVISOR_ASSESSMENT = _BOUNDED + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
+# Supervisor assessments prefer GLM 5.4 on the Z.AI coding plan (verified 2026-12-10); GLM 5.3 stays the
+# Z.AI fallback ahead of GLM 5.3 Flash. Other routes keep GLM 5.3.
+_BOUNDED_ZAI_GLM_53 = next(c for c in _BOUNDED if c.provider == "zai" and c.model == "glm-5.3")
+_SUPERVISOR_ASSESSMENT = (
+    replace(_BOUNDED_ZAI_GLM_53, model="glm-5.4"),
+    replace(_BOUNDED_ZAI_GLM_53, priority_offset=_BOUNDED_ZAI_GLM_53.priority_offset + 1),
+    *(c for c in _BOUNDED if c is not _BOUNDED_ZAI_GLM_53),
+    RouteCandidate(provider="codex-cli", model="gpt-6-luna"),
+)
 _AUTONOM_LOCAL = (RouteCandidate(provider="ollama", model="qwen3-coder:30b"),)
 
 _CODING = (

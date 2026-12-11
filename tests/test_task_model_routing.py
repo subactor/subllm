@@ -30,7 +30,7 @@ def test_bounded_completion_sends_full_baseline_at_low_effort(monkeypatch, appli
     response = complete(application, function, MESSAGES,
                         environ={"ZAI_API_KEY": "id.secret", "SUBLLM_PROVIDER_ORDER": "zai"},
                         response_format={"type": "json_object"})
-    assert response.model == "glm-5.3"
+    assert response.model == ("glm-5.4" if (application, function) == ("supervisor", "assessment") else "glm-5.3")
     assert len(calls) == 1
     assert calls[0].api_base == "https://api.z.ai/api/coding/paas/v4"
     assert dict(calls[0].model_parameters) == {"reasoning_effort": "low"}
@@ -82,7 +82,10 @@ def test_account_rate_limit_skips_second_zai_model(monkeypatch):
 def test_provider_order_can_prefer_local_inference(application, function):
     routes = configured_routes(application, function, environ={"SUBLLM_PROVIDER_ORDER": "ollama,zai"})
     assert routes[0].provider == "ollama"
-    assert [r.model for r in routes if r.provider == "zai"] == ["glm-5.3", "glm-5.3-flash"]
+    expected = ["glm-5.3", "glm-5.3-flash"]
+    if (application, function) == ("supervisor", "assessment"):
+        expected = ["glm-5.4", *expected]  # ticket-293
+    assert [r.model for r in routes if r.provider == "zai"] == expected
 
 
 @pytest.mark.parametrize(("application", "function"), (

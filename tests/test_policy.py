@@ -278,7 +278,7 @@ def test_validator_routes_pin_direct_zai_glm_5_3(function: str) -> None:
 @pytest.mark.parametrize("function", ("assessment", "delegation", "review"))
 def test_supervisor_routes_choose_models_by_role(function: str) -> None:
     route = next(item for item in configured_routes("supervisor", function) if item.provider == "zai")
-    expected = "glm-5.3"
+    expected = "glm-5.4" if function == "assessment" else "glm-5.3"  # ticket-293
     assert route.model == route.wire_model == expected
     assert route.litellm_model == f"zai/{expected}"
     assert route.api_base == "https://api.z.ai/api/coding/paas/v4"
@@ -319,7 +319,7 @@ def test_every_registered_route_prefers_its_declared_model_role(application: str
         ("koru-agent", "nl-to-koru-dsl"), ("koru-agent", "nl-to-coru-dsl"),
         ("subactor-proxy", "completion"),
     }
-    expected = "glm-5.3"
+    expected = "glm-5.4" if (application, function) == ("supervisor", "assessment") else "glm-5.3"  # ticket-293
     if bounded:
         assert route.model_parameters["reasoning_effort"] == "low"
     assert route.model == route.wire_model == expected
@@ -340,6 +340,7 @@ def test_supervisor_assessment_bounds_only_direct_zai_reasoning() -> None:
     assert {(r.provider, r.model, r.wire_model) for r in assessment} == {
         *((r.provider, r.model, r.wire_model) for r in delegation),
         ("codex-cli", "gpt-6-luna", "gpt-6-luna"),
+        ("zai", "glm-5.4", "glm-5.4"),  # ticket-293: assessment prefers GLM 5.4 on Z.AI
     }
     previous_by_model = {(r.provider, r.model): r for r in delegation}
     for current in assessment:
