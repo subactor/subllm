@@ -1990,7 +1990,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         if not self._prepare_generative_execution(payload, default_timeout=60.0):
             return
         options = payload.get("options")
-        clean_model, _ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
+        clean_model, _ticket = _extract_ticket(str(payload.get("model") or "glm-5.4"), self.headers, payload)
         if "options" not in payload or options is None:
             handler_fn(payload)
             return
@@ -2016,7 +2016,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
         if not self._prepare_generative_execution(payload):
             return
-        clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
+        clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.4"), self.headers, payload)
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
             self._error(400, "INVALID_REQUEST", "messages array is required")
@@ -2078,7 +2078,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
         if not self._prepare_generative_execution(payload, default_timeout=60.0):
             return
-        clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
+        clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.4"), self.headers, payload)
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
             self._error(400, "INVALID_REQUEST", "messages array is required")
@@ -2158,7 +2158,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
         if not self._prepare_generative_execution(payload, default_timeout=60.0):
             return
-        clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.3"), self.headers, payload)
+        clean_model, ticket = _extract_ticket(str(payload.get("model") or "glm-5.4"), self.headers, payload)
         prompt = str(payload.get("prompt") or "")
         system = str(payload.get("system") or "")
         messages: list[dict[str, str]] = [{"role": "system", "content": system}] if system else []
@@ -2212,7 +2212,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         if raw_name is not None and (not isinstance(raw_name, str) or not raw_name.strip()):
             self._error(400, "INVALID_REQUEST", "model name must be a non-empty string")
             return
-        name = raw_name.strip() if isinstance(raw_name, str) else "glm-5.3"
+        name = raw_name.strip() if isinstance(raw_name, str) else "glm-5.4"
         base = name.split(":")[0]
         # Only the catalog's own names are routed (``id`` or ``id:latest``); any other tag, e.g.
         # qwen2.5-coder:7b, is local and described by Ollama even when /api/tags is slow.

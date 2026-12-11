@@ -49,7 +49,7 @@ def test_schema_mismatch_changes_model_and_records_paid_error(monkeypatch, bad):
     wire = {"type": "json_object"}
     result = complete("todo2code", "semantic", MESSAGES, environ=ENV,
                       response_format=wire, quality_schema=SCHEMA)
-    assert calls == [("glm-5.3", wire), ("glm-5.3-flash", wire)]
+    assert calls == [("glm-5.4", wire), ("glm-5.3", wire)]
     assert result.content == GOOD
     expected = "invalid_response" if bad in {
         'not JSON', '[]', '{"state":"healthy","confidence":NaN}',
@@ -179,7 +179,7 @@ def test_stdin_cli_passes_local_schema_without_changing_wire_format(monkeypatch,
     calls = install_answers(monkeypatch, ['{}', GOOD])
     assert completion_main(["todo2code", "semantic", "--timeout", "5"]) == 0
     output = json.loads(capsys.readouterr().out)
-    assert output["content"] == GOOD and output["model"] == "glm-5.3-flash"
+    assert output["content"] == GOOD and output["model"] == "glm-5.3"
     assert len(calls) == 2 and all(wire == {"type": "json_object"} for _, wire in calls)
 
 
@@ -206,7 +206,7 @@ def test_declared_wire_schema_causes_failover_without_new_caller_fields(monkeypa
     calls = install_answers(monkeypatch, ['{}', GOOD])
     monkeypatch.setattr(client_routes, "record_failure", lambda *a, **kw: pytest.fail("account quarantined"))
     result = complete("todo2code", "semantic", MESSAGES, environ=ENV, response_format=wire)
-    assert calls == [("glm-5.3", wire), ("glm-5.3-flash", wire)]
+    assert calls == [("glm-5.4", wire), ("glm-5.3", wire)]
     assert [a.outcome for a in result.attempts] == ["quality_rejected", "success"]
     with sqlite3.connect(os.environ["SUBLLM_USAGE_DB"]) as db:
         rows = db.execute("select status,input_tokens,output_tokens from attempts order by id").fetchall()

@@ -215,12 +215,12 @@ def test_complete_executes_direct_zai_full_semantic_route(monkeypatch) -> None:
 
     assert result.content == '{"ok":true}'
     assert result.provider == "zai"
-    assert result.model == "glm-5.3"
+    assert result.model == "glm-5.4"
     assert result.usage == {"total_tokens": 9}
     assert observed["timeout_seconds"] == pytest.approx(12, abs=0.01)
     request = observed["request"]
     assert request["api_base"] == "https://api.z.ai/api/coding/paas/v4"
-    assert request["wire_model"] == "glm-5.3"
+    assert request["wire_model"] == "glm-5.4"
     assert request["model_parameters"]["reasoning_effort"] == "low"
     assert request["messages"] == [{"role": "user", "content": "Classify this change"}]
     assert request["request_fields"] == {"request_id": "todo2code-test-0001", "user_id": "todo2code"}
@@ -333,8 +333,8 @@ def test_complete_koru_route_includes_zai_glm53_flash_fallback(monkeypatch) -> N
 
     def run_worker(request, **kwargs):
         calls.append((request["provider"], request["wire_model"]))
-        if request["wire_model"] == "glm-5.3":
-            # Model-specific failure: glm-5.3 fails, allowing fallback to glm-5.3-flash on same provider
+        if request["wire_model"] in {"glm-5.4", "glm-5.3"}:
+            # Model-specific failures: glm-5.4 and glm-5.3 fail, allowing fallback to glm-5.3-flash on same provider
             raise client_types._RetryableAttemptError(
                 "model unavailable", outcome="model_unavailable", provider_level=False
             )
@@ -351,7 +351,7 @@ def test_complete_koru_route_includes_zai_glm53_flash_fallback(monkeypatch) -> N
     assert result.content == "flash answer"
     assert result.provider == "zai"
     assert result.model == "glm-5.3-flash"
-    assert calls == [("zai", "glm-5.3"), ("zai", "glm-5.3-flash")]
+    assert calls == [("zai", "glm-5.4"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash")]
 
 
 def test_complete_default_and_coding_routes_include_zai_glm53_flash_fallback(monkeypatch) -> None:
@@ -364,7 +364,7 @@ def test_complete_default_and_coding_routes_include_zai_glm53_flash_fallback(mon
     def make_worker(calls_list):
         def run_worker(request, **kwargs):
             calls_list.append((request["provider"], request["wire_model"]))
-            if request["wire_model"] == "glm-5.3":
+            if request["wire_model"] in {"glm-5.4", "glm-5.3"}:
                 raise client_types._RetryableAttemptError(
                     "model unavailable", outcome="model_unavailable", provider_level=False
                 )
@@ -382,7 +382,7 @@ def test_complete_default_and_coding_routes_include_zai_glm53_flash_fallback(mon
         )
         assert result.provider == "zai"
         assert result.model == "glm-5.3-flash"
-        assert calls == [("zai", "glm-5.3"), ("zai", "glm-5.3-flash")]
+        assert calls == [("zai", "glm-5.4"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash")]
 
 
 def test_complete_cursor_uses_tool_free_sdk_with_caller_directory(monkeypatch, tmp_path, enabled_cursor_policy) -> None:
@@ -531,9 +531,9 @@ def test_complete_executes_nfo_analysis_through_direct_zai(monkeypatch) -> None:
     )
 
     assert result.provider == "zai"
-    assert result.model == "glm-5.3"
+    assert result.model == "glm-5.4"
     assert result.content == "root cause"
-    assert observed["request"]["wire_model"] == "glm-5.3"
+    assert observed["request"]["wire_model"] == "glm-5.4"
     assert observed["request"]["messages"] == [{"role": "user", "content": "Analyze this error"}]
     assert observed["request"]["request_fields"] == {
         "request_id": "nfo-test-0001", "user_id": "semcod-nfo",

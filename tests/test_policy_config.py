@@ -262,7 +262,7 @@ def test_repository_policy_file_is_discovered() -> None:
     assert path.name == "subllm.toml"
     policy = load_policy_config(environ={}, cwd=path.parent)
     assert policy.providers["zai"].priority == 0
-    assert policy.providers["zai"].default_model == "glm-5.3"
+    assert policy.providers["zai"].default_model == "glm-5.4"
     assert policy.providers["agy"].default_model == "gemini-3.8-flash"
     assert policy.providers["codex"].default_model == "gpt-6-luna"
     assert policy.providers["codex-cli"].default_model == "gpt-6-sol"
@@ -288,12 +288,12 @@ def test_repository_policy_file_is_discovered() -> None:
     )
 
 
-def test_builtin_policy_matches_repository_zai_glm53_default(tmp_path: Path) -> None:
+def test_builtin_policy_matches_repository_zai_glm54_default(tmp_path: Path) -> None:
     policy = load_policy_config(environ={}, cwd=tmp_path, defaults_only=True)
 
     assert policy.source is None
     assert policy.providers["zai"].priority == 0
-    assert policy.providers["zai"].default_model == "glm-5.3"
+    assert policy.providers["zai"].default_model == "glm-5.4"
     assert policy.providers["agy"].default_model == "gemini-3.8-flash"
     assert policy.providers["codex"].default_model == "gpt-5.6-sol"
     assert policy.providers["claude"].default_model == "claude-opus-5"
@@ -305,9 +305,9 @@ def test_builtin_policy_matches_repository_zai_glm53_default(tmp_path: Path) -> 
     assert policy.applications["twinstudio"].name == "TwinStudio"
     assert [(route.provider, route.model) for route in configured_routes("semcod-nfo", "analyze")][0] == (
         "zai",
-        "glm-5.3",
+        "glm-5.4",
     )
-    assert configured_routes("semcod-pfix", "repair")[0].model == "glm-5.3"
+    assert configured_routes("semcod-pfix", "repair")[0].model == "glm-5.4"
     assert configured_routes("autogrammar-doql", "translate")[0].provider == "zai"
 
 

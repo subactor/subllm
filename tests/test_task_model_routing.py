@@ -30,7 +30,7 @@ def test_bounded_completion_sends_full_baseline_at_low_effort(monkeypatch, appli
     response = complete(application, function, MESSAGES,
                         environ={"ZAI_API_KEY": "id.secret", "SUBLLM_PROVIDER_ORDER": "zai"},
                         response_format={"type": "json_object"})
-    assert response.model == ("glm-5.4" if (application, function) == ("supervisor", "assessment") else "glm-5.3")
+    assert response.model == "glm-5.4"
     assert len(calls) == 1
     assert calls[0].api_base == "https://api.z.ai/api/coding/paas/v4"
     assert dict(calls[0].model_parameters) == {"reasoning_effort": "low"}
@@ -41,7 +41,7 @@ def test_model_scoped_full_failure_can_use_flash_model(monkeypatch):
 
     def invoke(route, *args, **kwargs):
         calls.append(route.wire_model)
-        if route.wire_model == "glm-5.3":
+        if route.wire_model in {"glm-5.4", "glm-5.3"}:
             raise _RetryableAttemptError("model unavailable", outcome="model_unavailable", provider_level=False)
         return CompletionResponse("ok", route.provider, route.wire_model)
 
@@ -49,7 +49,7 @@ def test_model_scoped_full_failure_can_use_flash_model(monkeypatch):
     response = complete("todo2code", "semantic", MESSAGES,
                         environ={"ZAI_API_KEY": "id.secret", "SUBLLM_PROVIDER_ORDER": "zai"})
     assert response.model == "glm-5.3-flash"
-    assert calls == ["glm-5.3", "glm-5.3-flash"]
+    assert calls == ["glm-5.4", "glm-5.3", "glm-5.3-flash"]
 
 
 def test_explicit_full_model_stays_authoritative(monkeypatch):
@@ -75,16 +75,14 @@ def test_account_rate_limit_skips_second_zai_model(monkeypatch):
         "SUBLLM_PROVIDER_ORDER": "zai,openrouter",
     })
     assert response.provider == "openrouter"
-    assert calls == [("zai", "glm-5.3"), ("openrouter", "z-ai/glm-5.3-flash")]
+    assert calls == [("zai", "glm-5.4"), ("openrouter", "z-ai/glm-5.3-flash")]
 
 
 @pytest.mark.parametrize(("application", "function"), BOUNDED_ROLES)
 def test_provider_order_can_prefer_local_inference(application, function):
     routes = configured_routes(application, function, environ={"SUBLLM_PROVIDER_ORDER": "ollama,zai"})
     assert routes[0].provider == "ollama"
-    expected = ["glm-5.3", "glm-5.3-flash"]
-    if (application, function) == ("supervisor", "assessment"):
-        expected = ["glm-5.4", *expected]  # ticket-293
+    expected = ["glm-5.4", "glm-5.3", "glm-5.3-flash"]
     assert [r.model for r in routes if r.provider == "zai"] == expected
 
 
@@ -181,5 +179,5 @@ def test_explicit_provider_order_can_exclude_luna_cli(application, function):
 ))
 def test_complex_roles_keep_full_model_and_reasoning_defaults(application, function):
     route = configured_routes(application, function, environ={"SUBLLM_PROVIDER_ORDER": "zai"})[0]
-    assert route.wire_model == "glm-5.3"
+    assert route.wire_model == "glm-5.4"
     assert "reasoning_effort" not in route.model_parameters

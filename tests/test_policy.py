@@ -55,7 +55,7 @@ def test_invalid_policy_rejects_forbidden_model(monkeypatch: pytest.MonkeyPatch)
 def test_platform_site_audit_shares_interactive_candidate_providers() -> None:
     interactive = [(item.provider, item.model) for item in configured_routes("platform", "interactive")]
     audit = [(item.provider, item.model) for item in configured_routes("platform", "site-audit")]
-    assert audit[0] == ("zai", "glm-5.3")
+    assert audit[0] == ("zai", "glm-5.4")
     assert {provider for provider, _model in audit} == {provider for provider, _model in interactive}
 
 
@@ -93,10 +93,11 @@ def test_invalid_policy_rejects_cursor_on_vision_route(monkeypatch: pytest.Monke
         validate_policy()
 
 
-def test_direct_zai_glm53_precedes_cursor_and_openrouter_for_default_routes() -> None:
+def test_direct_zai_glm54_precedes_cursor_and_openrouter_for_default_routes() -> None:
     configured = configured_routes("platform", "interactive")
     assert configured[0].provider == "zai"
-    assert configured[0].model == "glm-5.3"
+    assert configured[0].model == "glm-5.4"
+    assert configured[1].model == "glm-5.3"  # Z.AI fallback
     assert configured[0].transport == "openai-compatible"
     assert configured[0].api_base == "https://api.z.ai/api/coding/paas/v4"
 
@@ -115,7 +116,7 @@ def test_koru_routes_fall_back_to_openrouter_deepseek_last() -> None:
     ):
         configured = configured_routes("koru-agent", function)
         assert configured[0].provider == "zai"
-        expected = "glm-5.3"
+        expected = "glm-5.4"
         assert configured[0].model == expected
         cloud = [route for route in configured if route.provider not in LOCAL_PROVIDERS]
         assert cloud[-1].provider == "openrouter"
@@ -142,7 +143,7 @@ def test_repository_defaults_bind_strategies_to_keys() -> None:
         provider: settings.default_model
         for provider, settings in policy.providers.items()
     } == {
-        "zai": "glm-5.3",
+        "zai": "glm-5.4",
         "agy": "gemini-3.8-flash",
         "codex": "gpt-6-luna",
         "codex-cli": "gpt-6-sol",
@@ -217,24 +218,24 @@ def test_direct_tier_models_do_not_invent_openrouter_aliases() -> None:
 def test_zai_uses_the_coding_plan_endpoint() -> None:
     route = next(item for item in configured_routes("skills-agent", "developer") if item.provider == "zai")
     assert route.api_base == "https://api.z.ai/api/coding/paas/v4"
-    assert route.model == "glm-5.3"
+    assert route.model == "glm-5.4"
 
 
 def test_process_editor_has_a_central_llm_route() -> None:
     routes = configured_routes("skills-agent", "process-editor")
 
     assert routes[0].provider == "zai"
-    assert routes[0].model == "glm-5.3"
+    assert routes[0].model == "glm-5.4"
     # Every credentialed provider is a candidate; a route only runs those with a valid key.
     assert {route.provider for route in routes} >= {"zai", "openrouter", "agy", "codex", "claude", "ollama"}
 
 
 @pytest.mark.parametrize("function", ("preprocess", "execute"))
-def test_prellm_routes_prefer_direct_zai_glm53(function: str) -> None:
+def test_prellm_routes_prefer_direct_zai_glm54(function: str) -> None:
     configured = configured_routes("prellm", function)
     assert configured[0].provider == "zai"
-    assert configured[0].model == "glm-5.3"
-    assert configured[0].wire_model == "glm-5.3"
+    assert configured[0].model == "glm-5.4"
+    assert configured[0].wire_model == "glm-5.4"
     assert configured[0].api_base == "https://api.z.ai/api/coding/paas/v4"
 
 
@@ -257,6 +258,7 @@ def test_role_specific_openrouter_fallbacks_are_explicit() -> None:
 def test_szeptnik_routes_use_only_openai_compatible_transports(function: str) -> None:
     routes = configured_routes("szeptnik-one", function)
     assert [(route.provider, route.model) for route in routes] == [
+        ("zai", "glm-5.4"),
         ("zai", "glm-5.3"),
         ("zai", "glm-5.3-flash"),
         ("codex", "gpt-6-luna"),
@@ -267,18 +269,18 @@ def test_szeptnik_routes_use_only_openai_compatible_transports(function: str) ->
 
 
 @pytest.mark.parametrize("function", ("patch-review", "direct-pr-review"))
-def test_validator_routes_pin_direct_zai_glm_5_3(function: str) -> None:
+def test_validator_routes_pin_direct_zai_glm_5_4(function: str) -> None:
     route = next(item for item in configured_routes("validator-agent", function) if item.provider == "zai")
-    assert route.model == "glm-5.3"
-    assert route.litellm_model == "zai/glm-5.3"
-    assert route.wire_model == "glm-5.3"
+    assert route.model == "glm-5.4"
+    assert route.litellm_model == "zai/glm-5.4"
+    assert route.wire_model == "glm-5.4"
     assert route.api_base == "https://api.z.ai/api/coding/paas/v4"
 
 
 @pytest.mark.parametrize("function", ("assessment", "delegation", "review"))
 def test_supervisor_routes_choose_models_by_role(function: str) -> None:
     route = next(item for item in configured_routes("supervisor", function) if item.provider == "zai")
-    expected = "glm-5.4" if function == "assessment" else "glm-5.3"  # ticket-293
+    expected = "glm-5.4"
     assert route.model == route.wire_model == expected
     assert route.litellm_model == f"zai/{expected}"
     assert route.api_base == "https://api.z.ai/api/coding/paas/v4"
@@ -319,7 +321,7 @@ def test_every_registered_route_prefers_its_declared_model_role(application: str
         ("koru-agent", "nl-to-koru-dsl"), ("koru-agent", "nl-to-coru-dsl"),
         ("subactor-proxy", "completion"),
     }
-    expected = "glm-5.4" if (application, function) == ("supervisor", "assessment") else "glm-5.3"  # ticket-293
+    expected = "glm-5.4"
     if bounded:
         assert route.model_parameters["reasoning_effort"] == "low"
     assert route.model == route.wire_model == expected
@@ -340,7 +342,6 @@ def test_supervisor_assessment_bounds_only_direct_zai_reasoning() -> None:
     assert {(r.provider, r.model, r.wire_model) for r in assessment} == {
         *((r.provider, r.model, r.wire_model) for r in delegation),
         ("codex-cli", "gpt-6-luna", "gpt-6-luna"),
-        ("zai", "glm-5.4", "glm-5.4"),  # ticket-293: assessment prefers GLM 5.4 on Z.AI
     }
     previous_by_model = {(r.provider, r.model): r for r in delegation}
     for current in assessment:
