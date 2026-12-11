@@ -19,7 +19,7 @@ PRESETS: dict[str, tuple[str, str]] = {
 
 # provider -> (label, where to get the credential, model used by the shared routes)
 _DOCS: dict[str, tuple[str, str, str]] = {
-    "zai": ("Z.AI Coding Plan", "{API Key ID}.{signature secret} from https://z.ai", "glm-5.3"),
+    "zai": ("Z.AI Coding Plan", "{API Key ID}.{signature secret} from https://z.ai", "glm-5.4"),
     "agy": ("Google AI Studio (Gemini API)", "https://aistudio.google.com/api-keys",
             "gemini-3.8-flash (Pro models need billing on the Google project)"),
     "codex": ("OpenAI API", "https://platform.openai.com/api-keys", "gpt-6-luna"),
