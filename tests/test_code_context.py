@@ -307,6 +307,31 @@ def test_large_file_inventory_shards_symbols_within_page_budget():
     assert inventory == file_inventory(CodeContext(list(reversed(records)), {}, {}))
 
 
+def test_sharded_file_inventory_id_selects_the_whole_file():
+    symbols = [f'symbol_{i:05d}_' + 'x' * 60 for i in range(1200)]
+    records = []
+    for index, symbol in enumerate(symbols):
+        record = context_record(identity=f'node-{index}')
+        record['source']['symbol'] = symbol
+        records.append(record)
+    records.append(context_record(name='src/unrelated.py', identity='unrelated'))
+    context = CodeContext(records, {'src/auth.py': b'def allow(user):\n    return True\n', 'src/unrelated.py': b''}, {})
+    stages = []
+
+    def query(function, instruction, payload):
+        if 'file inventory stage' in instruction:
+            stages.append('inventory')
+            chosen = next(r['id'] for r in payload['records'] if r['file'][0] == 'src/auth.py')
+            return {'ids': [chosen]}
+        stages.append('detail')
+        assert {r['source']['path'] for r in payload['records']} == {'src/auth.py'}
+        return {'ids': [payload['records'][0]['id']] if stages.count('detail') == 1 else []}
+
+    selected = select_code_context(context, 'repair authentication', query)
+    assert stages[0] == 'inventory'
+    assert [r['source']['path'] for r in selected] == ['src/auth.py']
+
+
 def test_facade_exposes_submodule_implementations():
     from subllm import (
         code_context,

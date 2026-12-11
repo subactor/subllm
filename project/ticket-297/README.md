@@ -21,10 +21,17 @@ across the chunks. Files whose aggregate row already fits keep the existing
 
 ## Acceptance criteria
 
-- [ ] AC-01: Scope approved by the human owner request on 2026-12-11.
-- [ ] AC-02: Large file rows are sharded so every inventory record fits `PAGE_BYTES`; `pages()` no longer raises for the aggregate.
-- [ ] AC-03: Sharding preserves every symbol, path-to-row mapping and deterministic ordering.
-- [ ] AC-04: Regression tests cover a large multi-chunk file; existing code-context tests pass.
+- [x] AC-01: Scope approved by the human owner request on 2026-12-11.
+- [x] AC-02: Large file rows are sharded so every inventory record fits `PAGE_BYTES`; `pages()` no longer raises for the aggregate.
+- [x] AC-03: Sharding preserves every symbol, path-to-row mapping and deterministic ordering.
+- [x] AC-04: Regression tests cover a large multi-chunk file; existing code-context tests pass.
+
+## Verification
+
+- `tests/test_code_context.py`: 31 passed.
+- Related code-context/DSL suites: 69 passed.
+- Full `scripts/verify`: docs, logs, ruff, compileall and build passed; pytest 2018 passed, 4 skipped, with one unrelated flaky worker-reaper test that passed alone and with the full `tests/test_client.py`.
+- `./project/governance-check.sh`: GOV-PASS.
 
 ## Tracking boundary
 
