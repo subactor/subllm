@@ -73,6 +73,6 @@ line-length = 120
 select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.wellmanifest]
-standard = "0.20.147"
-revision = "511eb0ab1c0f9f8697c44f5748ba93b25da5e0d9"
+standard = "0.20.175"
+revision = "4b1433e841ba7adfed2487517f8231c342dce123"
 gate = "project/governance-check.sh"

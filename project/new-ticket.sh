@@ -32,8 +32,10 @@ MIGRATION_AUTHORIZATION=""
 MIGRATION_AUTHORIZATION_SHA256=""
 RECOVER_REQUEST=""
 RECOVERY_HELPER=ticket_recovery
+LOCAL_RESTORATION=false
 RECOVERY_LEASE_STORE=""
 WORKTREE_SLUG=""
+WORKTREE_SLUG_EXPLICIT=false
 BOOTSTRAP_ADOPTION_DIGEST=""
 STANDARD_ADOPTION_PLAN=""
 ADOPTION_PROJECTION=""
@@ -87,6 +89,8 @@ Usage: ./project/new-ticket.sh [options]
                           Explicit exact-state pre-adoption recovery request
       --restore-request FILE
                           Exact request restoring an already reserved ticket checkout
+      --restore-local-request FILE
+                          Restore under the explicit live local writer and exact reservation digest
       --recovery-lease-store DIR
                           Existing external local controller store (recovery/restoration)
       --bootstrap-adoption-digest SHA
@@ -96,10 +100,10 @@ Usage: ./project/new-ticket.sh [options]
       --worktree-slug SLUG
                           Canonical linked-worktree slug; defaults to a stable title slug
 
-Accepted classification values are read from the work classification contract,
-not hardcoded here. The defaults are that contract's own answer for an
-unclassified new ticket (rule W-CLASS-006 plus the service priority default);
-declare the three explicitly for a defect or new behavior.
+Accepted classification values come from the work classification contract,
+not hardcoded here. The defaults for an unclassified new ticket follow that
+contract (rule W-CLASS-006 plus the service priority default); declare the
+three explicitly for a defect or new behavior.
 
 Only a human may authorize --force-new. Human-owned user-*.md files must be
 created and written by that human or by a trusted intake boundary.
@@ -173,13 +177,14 @@ while [[ $# -gt 0 ]]; do
       require_value "$@"; MIGRATION_AUTHORIZATION="$2"; shift 2 ;;
     --migration-authorization-sha256)
       require_value "$@"; MIGRATION_AUTHORIZATION_SHA256="$2"; shift 2 ;;
-    --recover-request|--restore-request)
+    --recover-request|--restore-request|--restore-local-request)
       require_value "$@"
       if [[ -n "$RECOVER_REQUEST" ]]; then
         echo "GOV-TICKET-ALLOCATION-003: pass exactly one recovery or restoration request." >&2
         exit 5
       fi
-      [[ "$1" == --restore-request ]] && RECOVERY_HELPER=ticket_restoration
+      [[ "$1" != --recover-request ]] && RECOVERY_HELPER=ticket_restoration
+      [[ "$1" == --restore-local-request ]] && LOCAL_RESTORATION=true
       RECOVER_REQUEST="$2"; shift 2 ;;
     --recovery-lease-store)
       require_value "$@"; RECOVERY_LEASE_STORE="$2"; shift 2 ;;
@@ -188,7 +193,7 @@ while [[ $# -gt 0 ]]; do
     --standard-adoption-plan)
       require_value "$@"; STANDARD_ADOPTION_PLAN="$2"; shift 2 ;;
     --worktree-slug)
-      require_value "$@"; WORKTREE_SLUG="$2"; shift 2 ;;
+      require_value "$@"; WORKTREE_SLUG="$2"; WORKTREE_SLUG_EXPLICIT=true; shift 2 ;;
     --ticket-store-root)
       require_value "$@"; STORE_ROOT="$2"; shift 2 ;;
     --ticket-store-sha256)
@@ -531,7 +536,7 @@ allocation_runtime() {
   fi
   for candidate in "${candidates[@]}"; do
     if [[ -f "$candidate" && ! -L "$candidate" ]]; then
-      printf '%s' "$candidate"
+      printf '%s' "$(cd "$(dirname "$candidate")" && pwd -P)/$(basename "$candidate")"
       return 0
     fi
   done
@@ -551,6 +556,9 @@ if ALLOCATION_CONFIG="$(allocation_config)"; then
     echo "  remediation: restore a valid managed ticket-allocation/v1 policy." >&2
     exit 5
   fi
+fi
+if [[ -n "$PRIMARY_CHECKOUT" && -z "$ALLOCATION_RUNTIME" ]]; then
+  ALLOCATION_RUNTIME="$(allocation_runtime || true)"
 fi
 if [[ "$ALLOCATION_MODE" == "local-single-clone" && ( -n "$ALLOCATION_KEY" || -n "$ALLOCATION_RECEIPT" ) ]]; then
   echo "GOV-TICKET-ALLOCATION-003: registered allocation inputs are forbidden in local-single-clone mode." >&2
@@ -581,8 +589,10 @@ if [[ -n "$BOOTSTRAP_ADOPTION_DIGEST" ]]; then
     echo "GOV-WORK-START-001: bootstrap acknowledgement requires exclusive first bounded file allocation." >&2
     exit 3
   fi
+fi
+if [[ -n "$TICKET_STORAGE_HELPER" && -f "$TICKET_STORAGE_HELPER" ]]; then
   # Keep the validated bridge for metadata rendering after entering the new
-  # checkout; its base deliberately does not yet contain native governance.
+  # checkout; its base may not yet contain native governance.
   TICKET_STORAGE_HELPER="$(cd "$(dirname "$TICKET_STORAGE_HELPER")" && pwd -P)/$(basename "$TICKET_STORAGE_HELPER")"
 fi
 
@@ -618,7 +628,9 @@ if [[ -n "$SNAPSHOT_PROPOSAL" || -n "$SNAPSHOT_MATERIALIZE" || -n "$MIGRATION_AU
 fi
 
 if [[ -n "$RECOVER_REQUEST" || -n "$RECOVERY_LEASE_STORE" ]]; then
-  if [[ -z "$RECOVER_REQUEST" || -z "$RECOVERY_LEASE_STORE" || "$TICKET_STORAGE" != files || "$ALLOCATION_MODE" != local-single-clone || "$REFRESH_REMOTE" == true || "$FORCE_NEW" == true || ${#SCOPE_ARGUMENTS[@]} -ne 0 ]]; then
+  if [[ -z "$RECOVER_REQUEST" || "$TICKET_STORAGE" != files || "$ALLOCATION_MODE" != local-single-clone || "$REFRESH_REMOTE" == true || "$FORCE_NEW" == true || ${#SCOPE_ARGUMENTS[@]} -ne 0 ]] \
+      || { [[ "$LOCAL_RESTORATION" == false ]] && [[ -z "$RECOVERY_LEASE_STORE" ]]; } \
+      || { [[ "$LOCAL_RESTORATION" == true ]] && [[ -n "$RECOVERY_LEASE_STORE" || "$WRITER_IDENTITY_EXPLICIT" != true || -z "$WRITER_ACTOR" || -z "$WRITER_SESSION" ]]; }; then
     echo "GOV-TICKET-ALLOCATION-003: recovery requires both inputs, file storage and local allocation; scope comes only from the bound request." >&2
     exit 5
   fi
@@ -629,9 +641,13 @@ if [[ -n "$RECOVER_REQUEST" || -n "$RECOVERY_LEASE_STORE" ]]; then
   # Restoration re-registers an already reserved identity whose checkout is
   # lost; it shares these inputs and exclusions but never reserves a number.
   cd "$CALLER_CHECKOUT"
+  restoration_authority=(--lease-store "$RECOVERY_LEASE_STORE")
+  if [[ "$LOCAL_RESTORATION" == true ]]; then
+    restoration_authority=(--local-reservation --actor "$WRITER_ACTOR" --session "$WRITER_SESSION")
+  fi
   for candidate in ".governance/$RECOVERY_HELPER.py" "scripts/$RECOVERY_HELPER.py"; do
     if [[ -f "$candidate" ]]; then
-      exec python3 "$candidate" --root . --request "$RECOVER_REQUEST" --lease-store "$RECOVERY_LEASE_STORE" --workstream "$WORKSTREAM"
+      exec python3 "$candidate" --root . --request "$RECOVER_REQUEST" "${restoration_authority[@]}" --workstream "$WORKSTREAM"
     fi
   done
   echo "GOV-TICKET-ALLOCATION-003: restore the managed recovery helper." >&2
@@ -853,19 +869,49 @@ if [[ "$TICKET_STORAGE" == sqlite ]]; then
   exit 0
 fi
 
+resolve_worktree_slug() {
+  local max_slug_len
+  # change-lease.schema.json bounds leaseId ("allocation-${ticket_id}-${WORKTREE_SLUG}") to 160 chars.
+  max_slug_len=$((160 - ${#ticket_id} - 12))
+  if (( max_slug_len < 1 )); then
+    echo "GOV-TICKET-ALLOCATION-003: ticket identifier '$ticket_id' leaves no budget for a 160-character leaseId." >&2
+    exit 5
+  fi
+  if [[ "$WORKTREE_SLUG_EXPLICIT" != true && -z "$WORKTREE_SLUG" ]]; then
+    WORKTREE_SLUG="$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+    if (( ${#WORKTREE_SLUG} > max_slug_len )); then
+      WORKTREE_SLUG="$(python3 - "$WORKTREE_SLUG" "$max_slug_len" <<'PYSLUG'
+import hashlib, sys
+slug = sys.argv[1]
+budget = int(sys.argv[2])
+suffix = hashlib.sha256(slug.encode("utf-8")).hexdigest()[:8]
+prefix_budget = budget - len(suffix) - 1
+if prefix_budget >= 1:
+    prefix = slug[:prefix_budget].rstrip("-")
+    print(f"{prefix}-{suffix}" if prefix else suffix[:budget])
+else:
+    print(suffix[:budget])
+PYSLUG
+)"
+    fi
+  fi
+  if [[ ! "$WORKTREE_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+    echo "GOV-TICKET-ALLOCATION-003: --worktree-slug must contain lowercase ASCII words separated by hyphens." >&2
+    exit 5
+  fi
+  if (( ${#ticket_id} + 12 + ${#WORKTREE_SLUG} > 160 )); then
+    echo "GOV-TICKET-ALLOCATION-003: derived leaseId 'allocation-${ticket_id}-${WORKTREE_SLUG}' exceeds schema maxLength 160; pass a shorter --worktree-slug (at most ${max_slug_len} chars)." >&2
+    exit 5
+  fi
+}
+
 WORKTREE_PATH=""
 LEASE_PATH=""
 if [[ -n "$PRIMARY_CHECKOUT" && "$SEED_MODE" != true ]]; then
   # Filesystem-backed ticket content must never be materialized in the primary
   # checkout. Plan and verify the exact v5 path before reserving identity;
   # after reservation every later failure remains observable for recovery.
-  if [[ -z "$WORKTREE_SLUG" ]]; then
-    WORKTREE_SLUG="$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
-  fi
-  if [[ ! "$WORKTREE_SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-    echo "GOV-TICKET-ALLOCATION-003: --worktree-slug must contain lowercase ASCII words separated by hyphens." >&2
-    exit 5
-  fi
+  resolve_worktree_slug
 
   WORKTREE_CONTRACT=""
   worktree_candidates=(.governance/worktree_path_check.py subprojects/worktrees/conformance.py)
@@ -874,7 +920,7 @@ if [[ -n "$PRIMARY_CHECKOUT" && "$SEED_MODE" != true ]]; then
   fi
   for candidate in "${worktree_candidates[@]}"; do
     if [[ -f "$candidate" && ! -L "$candidate" ]]; then
-      WORKTREE_CONTRACT="$candidate"
+      WORKTREE_CONTRACT="$(cd "$(dirname "$candidate")" && pwd -P)/$(basename "$candidate")"
       break
     fi
   done
@@ -918,11 +964,39 @@ if [[ -n "$PRIMARY_CHECKOUT" && "$SEED_MODE" != true ]]; then
     exit 5
   fi
   base_sha="$(cut -f2 <<< "$primary_base_observation")"
-  # The layout contract needs a stable label, not a remote URL (which may
-  # contain credentials in misconfigured clones).
-  repository_ref="$(basename "$PRIMARY_CHECKOUT")"
-  if ! layout="$(python3 "$WORKTREE_CONTRACT" plan --repository "$repository_ref" \
-      --repository-name "$(basename "$PRIMARY_CHECKOUT")" --ticket "$ticket_id" \
+  # Leases bind the canonical owner/repository identity; path planning binds a
+  # separate local label that never becomes repositoryRef.
+  origin_url="$(git -C "$PRIMARY_CHECKOUT" config --get remote.origin.url 2>/dev/null || true)"
+  if [[ -n "$origin_url" && -n "$ALLOCATION_RUNTIME" ]]; then
+    canonical_origin="$(python3 "$ALLOCATION_RUNTIME" repository-ref --url "$origin_url" 2>/dev/null || true)"
+  else
+    canonical_origin=""
+  fi
+  if [[ -n "$canonical_origin" ]]; then
+    repository_ref="$(python3 - "$canonical_origin" <<'PY'
+from urllib.parse import urlparse
+import sys
+value = urlparse(sys.argv[1])
+parts = value.path.strip('/').split('/')
+if len(parts) == 2 and value.netloc and all(part not in ('', '.', '..') for part in parts):
+    print('/'.join(parts))
+PY
+)"
+  else
+    repository_ref=""
+  fi
+  if [[ -z "${repository_ref:-}" ]]; then
+    repository_ref="local/$(python3 - "$PRIMARY_CHECKOUT" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+print(hashlib.sha256(str(Path(sys.argv[1]).resolve(strict=True)).encode('utf-8')).hexdigest())
+PY
+)" || exit 5
+  fi
+  layout_repository_name="$(basename "$PRIMARY_CHECKOUT")"
+  if ! layout="$(python3 "$WORKTREE_CONTRACT" plan --repository "$layout_repository_name" \
+      --repository-name "$layout_repository_name" --ticket "$ticket_id" \
       --slug "$WORKTREE_SLUG" --from-worktree "$PRIMARY_CHECKOUT" \
       --path-style "$(python3 -c 'import os; print("windows" if os.name == "nt" else "posix")')")"; then
     echo "GOV-TICKET-ALLOCATION-003: canonical Worktrees v5 layout could not be planned." >&2
@@ -971,8 +1045,13 @@ for key in ("branch", "worktreePath", "leasePath"):
   ticket_dir="project/$ticket_id"
 fi
 
-if [[ -n "$BOOTSTRAP_ADOPTION_DIGEST" ]]; then
-  mkdir -p project
+ticket_parent="$(dirname "$ticket_dir")"
+if [[ "$ticket_parent" != "." ]]; then
+  if [[ -L "$ticket_parent" || ( -e "$ticket_parent" && ! -d "$ticket_parent" ) ]]; then
+    echo "GOV-TICKET-LOCK-003: ticket directory already exists or cannot be created: $ticket_dir" >&2
+    exit 4
+  fi
+  mkdir -p "$ticket_parent"
 fi
 
 if ! mkdir "$ticket_dir" 2>/dev/null; then
@@ -1093,7 +1172,7 @@ intent["allowedPaths"] = [f"project/{ticket}/**", "TODO.md", "project/TICKETS.md
 intent["delivery"] = projection["delivery"]
 Path(path).write_text(json.dumps(intent, indent=2) + "\n")
 PYADOPTIONINTENT
-  elif [[ -n "$BOOTSTRAP_ADOPTION_DIGEST" ]]; then
+  elif [[ -n "$BOOTSTRAP_ADOPTION_DIGEST" || ! -f .governance/manifest.base.json ]]; then
     # The identical scope was validated against primary before reservation.
     # Only generated ticket metadata is written here, never adoption/source.
     python3 - "$ticket_dir/intent.json" "$ticket_id" "$WORKSTREAM" "${SCOPE_ARGUMENTS[@]}" <<'PYBOOT'
@@ -1113,6 +1192,115 @@ PYBOOT
     python3 "$TICKET_STORAGE_HELPER" scope --root "$PWD" --workstream "$WORKSTREAM" \
       --ticket "$ticket_id" "${SCOPE_ARGUMENTS[@]}" >/dev/null
   fi
+fi
+
+if [[ -z "$STANDARD_ADOPTION_PLAN" && -n "${base_sha:-}" ]]; then
+  # When manifest.delivery.requiredForImplementation is enabled, omitting the
+  # delivery key forces every newly allocated ticket into GOV-DELIVERY-001 before
+  # any implementation diff can be validated. Seed a bounded, schema-valid
+  # delivery scaffold from allocation inputs before lease planHash computation.
+  python3 -B - "$ticket_dir/intent.json" "$GOVERNANCE_MANIFEST" "$ticket_id" "$WORKSTREAM" "$TARGET_BRANCH" "$TITLE" "$base_sha" <<'PYDELIVERYSKELETON'
+import json
+from pathlib import Path
+import re
+import sys
+
+intent_path, manifest_path, ticket_id, workstream, target_branch, title, base_sha = sys.argv[1:8]
+if re.fullmatch(r"[0-9a-f]{40}", base_sha) is None:
+    raise SystemExit(0)
+manifest_file = Path(manifest_path)
+if not manifest_file.is_file():
+    raise SystemExit(0)
+manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+policy = manifest.get("delivery")
+required_fields = {
+    "allowedComplexityClasses",
+    "maxActiveMinutes",
+    "maxImplementationFiles",
+    "maxAffectedComponents",
+    "maxPublicInterfaceChanges",
+    "maxRuntimeDependencies",
+}
+if not (
+    isinstance(policy, dict)
+    and policy.get("requiredForImplementation") is True
+    and required_fields <= set(policy)
+    and isinstance(policy["allowedComplexityClasses"], list)
+    and policy["allowedComplexityClasses"]
+):
+    raise SystemExit(0)
+intent_file = Path(intent_path)
+intent = json.loads(intent_file.read_text(encoding="utf-8"))
+if "delivery" in intent:
+    raise SystemExit(0)
+
+classes = policy["allowedComplexityClasses"]
+complexity = "XS" if "XS" in classes else classes[0]
+profile = policy.get("profiles", {}).get(complexity, {})
+if not isinstance(profile, dict):
+    profile = {}
+budget_fields = (
+    "maxImplementationFiles",
+    "maxAffectedComponents",
+    "maxPublicInterfaceChanges",
+    "maxRuntimeDependencies",
+)
+budgets = {}
+for field in budget_fields:
+    base_val = int(policy[field])
+    prof_val = profile.get(field)
+    budgets[field] = min(base_val, prof_val) if isinstance(prof_val, int) and not isinstance(prof_val, bool) else base_val
+
+estimated_minutes = max(1, min(10, int(policy["maxActiveMinutes"])))
+governance_only = {
+    f"project/{ticket_id}/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    ".governance/standard-adoption.json",
+    "config/artifact-registry.json",
+}
+for entry in manifest.get("governancePaths", []):
+    if isinstance(entry, str) and entry:
+        governance_only.add(entry)
+
+material_paths = [
+    path for path in intent.get("allowedPaths", [])
+    if isinstance(path, str) and path and path not in governance_only
+]
+if material_paths:
+    components = [{"name": workstream, "paths": material_paths}]
+else:
+    components = [{"name": "unscoped", "paths": [f"project/{ticket_id}/unscoped-pending-plan/**"]}]
+
+intent["delivery"] = {
+    "acceptedBaseSha": base_sha,
+    "targetBranch": target_branch,
+    "outcome": title,
+    "nonGoals": ["Out-of-scope changes outside the declared ticket paths."],
+    "complexity": complexity,
+    "estimatedMinutes": estimated_minutes,
+    "budgets": budgets,
+    "architecture": {
+        "status": "accepted",
+        "decision": f"Bounded delivery scaffold for {ticket_id} ({workstream}); refine before implementation if scope expands.",
+        "components": components,
+        "responsibilityChanges": False,
+        "interfaceChanges": [],
+        "dataChanges": [],
+        "ui": {"impact": "none", "states": [], "evidence": []},
+        "rollback": f"Restore accepted base {base_sha}; revert pull request if verification fails.",
+    },
+    "runtimeDependencies": [],
+    "validation": [
+        {
+            "criterion": "AC-01",
+            "commands": ["./project/governance-check.sh"],
+            "evidence": "Governance gate and targeted ticket verification pass.",
+        }
+    ],
+}
+intent_file.write_text(json.dumps(intent, indent=2) + "\n", encoding="utf-8")
+PYDELIVERYSKELETON
 fi
 
 if [[ "$TICKET_STORAGE" != "sqlite" ]]; then
@@ -1155,12 +1343,38 @@ if [[ "$SEED_MODE" == true ]]; then
   python3 -B "$SEED_RUNNER" commit --root "$PRIMARY_CHECKOUT" \
     --request "$SEED_BASELINE_REQUEST" --actor "$WRITER_ACTOR" --session "$WRITER_SESSION"
   base_sha="$(git rev-parse HEAD)"
-  if [[ -z "$WORKTREE_SLUG" ]]; then
-    WORKTREE_SLUG="$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+  resolve_worktree_slug
+  origin_url="$(git -C "$PRIMARY_CHECKOUT" config --get remote.origin.url 2>/dev/null || true)"
+  if [[ -n "$origin_url" && -n "$ALLOCATION_RUNTIME" ]]; then
+    canonical_origin="$(python3 "$ALLOCATION_RUNTIME" repository-ref --url "$origin_url" 2>/dev/null || true)"
+  else
+    canonical_origin=""
   fi
-  repository_ref="$(basename "$PRIMARY_CHECKOUT")"
-  layout="$(python3 .governance/worktree_path_check.py plan --repository "$repository_ref" \
-    --repository-name "$repository_ref" --ticket "$ticket_id" --slug "$WORKTREE_SLUG" \
+  if [[ -n "$canonical_origin" ]]; then
+    repository_ref="$(python3 - "$canonical_origin" <<'PY'
+from urllib.parse import urlparse
+import sys
+value = urlparse(sys.argv[1])
+parts = value.path.strip('/').split('/')
+if len(parts) == 2 and value.netloc and all(part not in ('', '.', '..') for part in parts):
+    print('/'.join(parts))
+PY
+)"
+  else
+    repository_ref=""
+  fi
+  if [[ -z "${repository_ref:-}" ]]; then
+    repository_ref="local/$(python3 - "$PRIMARY_CHECKOUT" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+print(hashlib.sha256(str(Path(sys.argv[1]).resolve(strict=True)).encode('utf-8')).hexdigest())
+PY
+)" || exit 5
+  fi
+  layout_repository_name="$(basename "$PRIMARY_CHECKOUT")"
+  layout="$(python3 .governance/worktree_path_check.py plan --repository "$layout_repository_name" \
+    --repository-name "$layout_repository_name" --ticket "$ticket_id" --slug "$WORKTREE_SLUG" \
     --from-worktree "$PRIMARY_CHECKOUT" --path-style posix)"
   python3 .governance/worktree_path_check.py validate - --check-filesystem <<< "$layout" >/dev/null
   mapfile -t layout_values < <(python3 -c 'import json,sys; v=json.load(sys.stdin); print(v["branch"]); print(v["worktreePath"]); print(v["leasePath"])' <<< "$layout")
@@ -1227,6 +1441,28 @@ lease = {
     "previousReceiptRef": None,
     "eventSequence": 1,
 }
+if len(lease["leaseId"]) > 160 or len(lease["worktreeId"]) > 255 or len(lease["branchRef"]) > 255:
+    raise SystemExit("GOV-CHANGE-LEASE-001: derived lease exceeds canonical field length limits")
+import importlib.util
+repo_root_hint = lease_file.parent.parent.parent
+worktree_root_hint = intent_file.parent.parent.parent
+for checker_candidate in (
+    worktree_root_hint / ".governance" / "change_lease_check.py",
+    worktree_root_hint / "scripts" / "change_lease_check.py",
+    repo_root_hint / ".governance" / "change_lease_check.py",
+    repo_root_hint / "scripts" / "change_lease_check.py",
+):
+    if checker_candidate.is_file() and not checker_candidate.is_symlink():
+        spec = importlib.util.spec_from_file_location("new_project_change_lease_check", checker_candidate)
+        if spec is not None and spec.loader is not None:
+            checker_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(checker_mod)
+            lease_errors = checker_mod.validate_lease(lease)
+            if lease_errors:
+                for err in lease_errors:
+                    sys.stderr.write(f"{err.get('code', 'GOV-CHANGE-LEASE-001')} ERROR: {err.get('message', 'invalid lease')}\n")
+                raise SystemExit(5)
+        break
 # Bind every directory lookup to an already-open directory descriptor. A
 # pathname check followed by pathname creation can follow a replaced ancestor.
 if (not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY")
@@ -1260,10 +1496,10 @@ if [[ -n "$USERS" ]]; then
   echo "warning: --users=$USERS did not create user-* files; human-owned input must come from a human or trusted intake boundary" >&2
 fi
 
-# The older adopter's index generator may require a different carrier format.
-# A plan allocates untracked metadata only; leave existing index bytes intact
-# until the separately authorized material upgrade installs its pinned tool.
-if [[ -z "$STANDARD_ADOPTION_PLAN" && -f project/readme.sh ]]; then
+# Linked worktrees leave the shared index at its base version. Regenerate
+# it after integrating ticket metadata. Flat allocation refreshes its local
+# index, and adoption plans leave indexing to the pinned updater.
+if [[ -z "$STANDARD_ADOPTION_PLAN" && -z "$WORKTREE_PATH" && -f project/readme.sh ]]; then
   T2C_TICKET_INDEX_OWN="project/$ticket_id" bash ./project/readme.sh
 fi
 

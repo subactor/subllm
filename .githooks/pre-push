@@ -49,8 +49,14 @@ PY
 fi
 
 refused=0
+zero=0000000000000000000000000000000000000000
 while read -r local_ref local_sha remote_ref remote_sha; do
   [[ -n "${remote_ref:-}" ]] || continue
+  # A deletion removes no delivery content: the writer fence applies only while
+  # a live writer holds the delivery, so it is checked as its own operation
+  # instead of being refused after the ticket worktree and lease are retired.
+  deleting=false
+  [[ "${local_sha:-}" == "$zero" ]] && deleting=true
   for ref in "$local_ref" "$remote_ref"; do
     if [[ "$ref" =~ ^refs/heads/(.*/)?ticket[-/][0-9]{3,} ]]; then
       writer_runner="$root/.governance/change_lease_check.py"
@@ -58,6 +64,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       if [[ ! -f "$writer_runner" ]]; then
         echo "GOV-CHANGE-LEASE-001: writer-lease checker is missing; restore the managed installation." >&2
         refused=1
+      elif [[ "$deleting" == true ]]; then
+        if ! python3 -B "$writer_runner" writer-check --root "$root" --operation delete \
+          --ref "$ref" --sha "${remote_sha:-}"; then
+          refused=1
+        fi
       elif ! python3 -B "$writer_runner" writer-check --root "$root" --operation push --ref "$ref"; then
         refused=1
       fi
