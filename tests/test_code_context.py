@@ -347,3 +347,27 @@ def test_facade_exposes_submodule_implementations():
     assert code_context.restore_excerpt is code_context_records.restore_excerpt
     assert code_context.select_code_context is code_context_selection.select_code_context
     assert code_context.safe_path is code_context_safety.safe_path
+
+
+def test_oversized_individual_source_is_skipped_instead_of_aborting(tmp_path):
+    from subllm import code_context_extraction
+
+    (tmp_path / 'small.py').write_text('value = 1\n', encoding='utf-8')
+    with (tmp_path / 'big.yaml').open('wb') as handle:
+        handle.truncate(code_context_extraction.MAX_FILE_BYTES + 1)
+
+    sources = code_context_extraction._collect_sources(tmp_path, ['big.yaml', 'small.py'])
+
+    assert list(sources) == ['small.py']
+    assert sources['small.py'] == b'value = 1\n'
+
+
+def test_aggregate_source_budget_still_fails_closed(tmp_path, monkeypatch):
+    from subllm import code_context_extraction
+
+    (tmp_path / 'a.py').write_text('aaaaa\n', encoding='utf-8')
+    (tmp_path / 'b.py').write_text('bbbbb\n', encoding='utf-8')
+    monkeypatch.setattr(code_context_extraction, 'MAX_SOURCE_BYTES', 6)
+
+    with pytest.raises(CompletionError, match='source snapshot exceeds extraction budget'):
+        code_context_extraction._collect_sources(tmp_path, ['a.py', 'b.py'])
