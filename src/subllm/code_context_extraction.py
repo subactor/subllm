@@ -58,6 +58,37 @@ def extract_context(root: Path, environ: Mapping[str, str], *, scope: CodeEditSc
         raise CompletionError('code2dsl extraction or runtime observation failed') from exc
 
 
+def _collect_sources(root: Path, names: list[str]) -> dict[str, bytes]:
+    """Read nonignored sources within the snapshot budgets.
+
+    One oversized file is excluded from code2dsl evidence instead of failing the
+    whole edit; the aggregate source budget remains fail-closed.
+    """
+    sources: dict[str, bytes] = {}
+    total = 0
+    for name in sorted(set(names) - {''}):
+        try:
+            file = safe_path(root, name)
+        except CompletionError:
+            continue
+        if not file.is_file():
+            continue
+        if file.stat().st_size > MAX_FILE_BYTES:
+            continue
+        data = file.read_bytes()
+        try:
+            data.decode('utf-8')
+        except UnicodeError:
+            continue
+        if b'\0' in data:
+            continue
+        total += len(data)
+        if total > MAX_SOURCE_BYTES or len(sources) >= 20_000:
+            raise CompletionError('code2dsl source snapshot exceeds extraction budget')
+        sources[name] = data
+    return sources
+
+
 def _extract_context(root: Path, environ: Mapping[str, str], *, scope: CodeEditScope | None = None) -> CodeContext:
     """Run the pinned public code2dsl API against an isolated nonignored source snapshot."""
     location = environ.get('SUBLLM_CODE2DSL_RUNTIME', '')
@@ -77,28 +108,7 @@ def _extract_context(root: Path, environ: Mapping[str, str], *, scope: CodeEditS
     if scope is not None:
         scope.verify()
         names = scope.source_names(names)
-    sources: dict[str, bytes] = {}
-    total = 0
-    for name in sorted(set(names) - {''}):
-        try:
-            file = safe_path(root, name)
-        except CompletionError:
-            continue
-        if not file.is_file():
-            continue
-        if file.stat().st_size > MAX_FILE_BYTES:
-            raise CompletionError('code2dsl source file exceeds extraction budget')
-        data = file.read_bytes()
-        try:
-            data.decode('utf-8')
-        except UnicodeError:
-            continue
-        if b'\0' in data:
-            continue
-        total += len(data)
-        if total > MAX_SOURCE_BYTES or len(sources) >= 20_000:
-            raise CompletionError('code2dsl source snapshot exceeds extraction budget')
-        sources[name] = data
+    sources = _collect_sources(root, names)
     with tempfile.TemporaryDirectory(prefix='subllm-code2dsl-') as temporary:
         snapshot = Path(temporary) / 'source'
         snapshot.mkdir()
