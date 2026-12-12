@@ -1,26 +1,77 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import MappingProxyType
 
 from .credential_env import credential_is_valid, merged_environment
 from .errors import InvalidPolicyError
 from .policy import ORDERABLE_PROVIDER_IDS, PROVIDERS, SUBLLM_PROVIDER_ORDER
 
 
+# Observed spellings of the same provider in fleet configuration. Aliases are
+# resolved before validation, so a producer's preferred name cannot fail an
+# otherwise valid order or become a second health identity.
+PROVIDER_ALIASES = MappingProxyType({
+    "z-ai": "zai",
+    "z.ai": "zai",
+    "z_ai": "zai",
+    "antigravity": "agy",
+    "antigravity-cli": "agy",
+    "agy_cli": "agy-cli",
+    "claude-code": "claude",
+    "claude_code": "claude",
+    "claude_cli": "claude-cli",
+    "codex_cli": "codex-cli",
+    "cursor_cli": "cursor-cli",
+})
+
+
+def _canonical_provider(name: str) -> str | None:
+    folded = name.strip().casefold()
+    if not folded:
+        return None
+    if alias := PROVIDER_ALIASES.get(folded):
+        return alias
+    for provider in ORDERABLE_PROVIDER_IDS:
+        if provider.casefold() == folded:
+            return provider
+    return None
+
+
 def parse_provider_order(raw: str) -> tuple[str, ...]:
+    """Strict parser for operator-facing validation; rejects unknown or duplicate names."""
     parts = [item.strip() for item in raw.split(",")]
     if not parts or any(not part for part in parts):
         raise InvalidPolicyError(f"empty provider name in {SUBLLM_PROVIDER_ORDER}")
     seen: set[str] = set()
     ordered: list[str] = []
     for part in parts:
-        if part not in ORDERABLE_PROVIDER_IDS:
+        canonical = _canonical_provider(part)
+        if canonical is None:
             raise InvalidPolicyError(f"unknown provider in {SUBLLM_PROVIDER_ORDER}: {part}")
-        if part in seen:
-            raise InvalidPolicyError(f"duplicate provider in {SUBLLM_PROVIDER_ORDER}: {part}")
-        seen.add(part)
-        ordered.append(part)
+        if canonical in seen:
+            raise InvalidPolicyError(f"duplicate provider in {SUBLLM_PROVIDER_ORDER}: {canonical}")
+        seen.add(canonical)
+        ordered.append(canonical)
     return tuple(ordered)
+
+
+def tolerant_provider_order(raw: str) -> tuple[str, ...] | None:
+    """Environment parser: canonicalize aliases, dedupe and ignore unregistered names.
+
+    A stale or unknown name in ``SUBLLM_PROVIDER_ORDER`` must not disable routing
+    (the ``oqllm`` incident). Unknown names are dropped; when no known name
+    remains, return ``None`` so the caller uses the declared default priorities.
+    """
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        canonical = _canonical_provider(part)
+        if canonical is None or canonical in seen:
+            continue
+        seen.add(canonical)
+        ordered.append(canonical)
+    return tuple(ordered) or None
 
 
 def default_provider_order(*, environ: Mapping[str, str]) -> tuple[str, ...]:
@@ -34,7 +85,7 @@ def explicit_provider_order(*, environ: Mapping[str, str]) -> tuple[str, ...] | 
     raw = environ.get(SUBLLM_PROVIDER_ORDER, "").strip()
     if not raw:
         return None
-    return parse_provider_order(raw)
+    return tolerant_provider_order(raw)
 
 
 def provider_order(

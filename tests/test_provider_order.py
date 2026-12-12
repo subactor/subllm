@@ -12,6 +12,7 @@ from subllm import (
     provider_order,
     resolve,
 )
+from subllm.provider_order import explicit_provider_order
 
 
 def test_resolve_prefers_direct_zai_when_all_credentials_are_available() -> None:
@@ -76,11 +77,19 @@ def test_explicit_order_reorders_resolve_candidates() -> None:
     ]
 
 
-def test_unknown_provider_in_order_is_rejected() -> None:
+def test_unknown_provider_in_order_is_rejected_by_the_strict_parser() -> None:
     with pytest.raises(InvalidPolicyError, match="unknown provider in SUBLLM_PROVIDER_ORDER: openai"):
         parse_provider_order("cursor,openai,anthropic")
-    with pytest.raises(InvalidPolicyError, match="unknown provider"):
-        provider_order(environ={SUBLLM_PROVIDER_ORDER: "cursor,openai"})
+
+
+def test_environment_order_canonicalizes_aliases_and_ignores_unknown_names() -> None:
+    assert parse_provider_order("z-ai, antigravity, openrouter") == ("zai", "agy", "openrouter")
+    assert provider_order(environ={SUBLLM_PROVIDER_ORDER: "cursor,openai"}) == ("cursor",)
+    assert provider_order(environ={SUBLLM_PROVIDER_ORDER: "z-ai,oqllm,openrouter"}) == ("zai", "openrouter")
+    assert explicit_provider_order(environ={SUBLLM_PROVIDER_ORDER: "oqllm,mystery"}) is None
+    fallback = provider_order(environ={SUBLLM_PROVIDER_ORDER: "oqllm,mystery"})
+    assert fallback and "oqllm" not in fallback and "mystery" not in fallback
+    assert provider_order(environ={SUBLLM_PROVIDER_ORDER: "zai,z-ai"}) == ("zai",)
 
 
 def test_empty_and_duplicate_provider_names_fail_closed() -> None:
