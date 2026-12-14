@@ -2282,7 +2282,10 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         provider_order = _provider_order_from_headers(getattr(self, "headers", None))
         provider_order_kwargs = {"provider_order": provider_order} if provider_order else {}
         raw_tools = payload.get("tools")
-        tools = [dict(item) for item in raw_tools if isinstance(item, Mapping)] if isinstance(raw_tools, list) and raw_tools else None
+        tools = (
+            [dict(item) for item in raw_tools if isinstance(item, Mapping)]
+            if isinstance(raw_tools, list) and raw_tools else None
+        )
         tool_choice = payload.get("tool_choice") if tools else None
         tool_kwargs: dict[str, Any] = {}
         if tools:
