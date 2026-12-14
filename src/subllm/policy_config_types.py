@@ -205,7 +205,9 @@ def _execution_with_environment(
     if SUBLLM_SLOW_RESPONSE_SECONDS in environment:
         slow_response = _environment_number(environment, SUBLLM_SLOW_RESPONSE_SECONDS, execution.slow_response_seconds)
         if slow_response > attempt_timeout:
-            raise InvalidPolicyError(f"runtime {SUBLLM_SLOW_RESPONSE_SECONDS} must not exceed {SUBLLM_ATTEMPT_TIMEOUT_SECONDS}")
+            raise InvalidPolicyError(
+                f"runtime {SUBLLM_SLOW_RESPONSE_SECONDS} must not exceed {SUBLLM_ATTEMPT_TIMEOUT_SECONDS}"
+            )
     else:
         slow_response = min(execution.slow_response_seconds, attempt_timeout)
     execution_mode = execution.execution_mode
