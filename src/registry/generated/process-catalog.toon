@@ -1,0 +1,19 @@
+# wellmanifest.registry/toon@1 projection=PROCESS_CATALOG_V1 schema=wellmanifest.poa/registry/v1
+entries[17]{id,uri,source_kind,effects}:
+  poa://subactor.subllm/process/configured-route/v1,poa://subactor.subllm/process/configured-route/v1,poa-process,read
+  poa://subactor.subllm/process/create-plan/v1,poa://subactor.subllm/process/create-plan/v1,poa-process,read
+  poa://subactor.subllm/process/edit-process/v1,poa://subactor.subllm/process/edit-process/v1,poa-process,read
+  poa://subactor.subllm/process/export-routing-contract/v1,poa://subactor.subllm/process/export-routing-contract/v1,poa-process,read
+  poa://subactor.subllm/process/get-receipt/v1,poa://subactor.subllm/process/get-receipt/v1,poa-process,read
+  poa://subactor.subllm/process/import-credentials/v1,poa://subactor.subllm/process/import-credentials/v1,poa-process,read
+  poa://subactor.subllm/process/inspect-policy/v1,poa://subactor.subllm/process/inspect-policy/v1,poa-process,read
+  poa://subactor.subllm/process/list-applications/v1,poa://subactor.subllm/process/list-applications/v1,poa-process,read
+  poa://subactor.subllm/process/list-events/v1,poa://subactor.subllm/process/list-events/v1,poa-process,read
+  poa://subactor.subllm/process/list-providers/v1,poa://subactor.subllm/process/list-providers/v1,poa-process,read
+  poa://subactor.subllm/process/list-routes/v1,poa://subactor.subllm/process/list-routes/v1,poa-process,read
+  poa://subactor.subllm/process/observe-credentials/v1,poa://subactor.subllm/process/observe-credentials/v1,poa-process,read
+  poa://subactor.subllm/process/record-gateway-exchange/v1,poa://subactor.subllm/process/record-gateway-exchange/v1,poa-process,read
+  poa://subactor.subllm/process/record-usage/v1,poa://subactor.subllm/process/record-usage/v1,poa-process,read
+  poa://subactor.subllm/process/resolve-route/v1,poa://subactor.subllm/process/resolve-route/v1,poa-process,read
+  poa://subactor.subllm/process/usage/v1,poa://subactor.subllm/process/usage/v1,poa-process,read
+  poa://subactor.subllm/process/validate-policy/v1,poa://subactor.subllm/process/validate-policy/v1,poa-process,read

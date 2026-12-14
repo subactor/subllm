@@ -1,0 +1,201 @@
+{
+  "authority": "catalog_only_no_execution_grant",
+  "entries": [
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/configured-route/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/configured-route/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/create-plan/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/create-plan/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/edit-process/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/edit-process/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/export-routing-contract/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/export-routing-contract/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/get-receipt/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/get-receipt/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/import-credentials/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/import-credentials/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/inspect-policy/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/inspect-policy/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/list-applications/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/list-applications/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/list-events/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/list-events/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/list-providers/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/list-providers/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/list-routes/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/list-routes/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/observe-credentials/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/observe-credentials/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/record-gateway-exchange/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/record-gateway-exchange/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/record-usage/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/record-usage/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/resolve-route/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/resolve-route/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/usage/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/usage/v1"
+    },
+    {
+      "content_sha256": "sha256:937be68463b5dd3f54bf58cf57a1e80b394564b5119e17270d7cb809a0f0975a",
+      "effects": [
+        "read"
+      ],
+      "id": "poa://subactor.subllm/process/validate-policy/v1",
+      "source_id": "POA_PROCESSES",
+      "source_kind": "poa-process",
+      "source_path": "policy/adopted/poa/process-catalog.json",
+      "uri": "poa://subactor.subllm/process/validate-policy/v1"
+    }
+  ],
+  "entry_count": 17,
+  "generated_by": "wellmanifest-registry/0.1.0",
+  "grants_execution_authority": false,
+  "projection_id": "PROCESS_CATALOG_V1",
+  "schema": "wellmanifest.registry/projection/v1",
+  "source_dsl": "src/registry/process-catalog.registry.policy",
+  "spec_sha256": "sha256:93d857784fd3ea5f83cbf005f6088686a832104d1802d6e4124bc93b20ae781e",
+  "target_schema": "wellmanifest.poa/registry/v1",
+  "ttl": null
+}
