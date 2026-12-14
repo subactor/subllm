@@ -36,7 +36,8 @@ def validate_response(
     answer, without making other models on the same account unavailable. A
     broken predicate is a caller error, not evidence against any model.
     """
-    if not isinstance(response.content, str) or not response.content.strip():
+    has_tool_calls = bool(response.tool_calls) or bool(response.raw.get("tool_calls_present"))
+    if not has_tool_calls and (not isinstance(response.content, str) or not response.content.strip()):
         _reject("empty")
     if response.finish_reason in {"length", "max_tokens", "max_output_tokens", "content_filter"}:
         _reject("incomplete")

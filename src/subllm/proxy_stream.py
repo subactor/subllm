@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import asdict
 from uuid import uuid4
 
 from .generation import output_count
 from .streaming import CompletionStream
+
+logger = logging.getLogger("subllm.proxy")
 
 
 def _usage(response):
@@ -102,7 +105,11 @@ def serve_stream(handler, payload, model, app, function, timeout, request_id, ti
                     continue
                 terminal = event.response is not None
                 if not sent_headers:
-                    if terminal and event.kind != "completed":
+                    if terminal and event.kind not in {"completed", "tool_required"}:
+                        logger.warning(
+                            "proxy stream aborted before headers: request_id=%s provider=%s model=%s kind=%s code=%s",
+                            request_id, event.provider, event.model, event.kind, event.error_code,
+                        )
                         if stream._failure is not None and handler._handle_contract_error(stream._failure):
                             return
                         handler._error(502, event.error_code or "SUBLLM-STREAM-FAILED",
@@ -128,7 +135,11 @@ def serve_stream(handler, payload, model, app, function, timeout, request_id, ti
                                 tools=json.loads(event.data) if event.kind == "tool_call_delta" else None))
                     emitted_text |= bool(event.text)
                     continue
-                if event.kind != "completed":
+                if event.kind not in {"completed", "tool_required"}:
+                    logger.warning(
+                        "proxy stream failed after headers: request_id=%s provider=%s model=%s kind=%s code=%s",
+                        request_id, event.provider, event.model, event.kind, event.error_code,
+                    )
                     write({"error": {"code": event.error_code, "message": "inference stream did not complete"},
                            "subllm": _receipts(event)})
                     return  # Never send a false stop/[DONE] after a partial failure.
@@ -139,7 +150,8 @@ def serve_stream(handler, payload, model, app, function, timeout, request_id, ti
                     write(chunk(event, text=response.content))
                 usage = _usage(response)
                 if protocol == "openai":
-                    final = chunk(event, finish=response.finish_reason)
+                    finish_reason = response.finish_reason or ("tool_calls" if event.kind == "tool_required" else None)
+                    final = chunk(event, finish=finish_reason)
                     final["subllm"] = _receipts(event)
                     write(final)
                     if (isinstance(payload.get("stream_options"), dict)

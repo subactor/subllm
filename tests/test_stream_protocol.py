@@ -62,3 +62,33 @@ def test_delta_after_finish_is_still_rejected():
     _feed(state, {"choices": [{"delta": {"content": "a"}, "finish_reason": "stop"}], "usage": USAGE})
     with pytest.raises(StreamProtocolError, match="delta after finish"):
         _feed(state, {"choices": [{"delta": {"content": "b"}}]})
+
+
+def test_cometapi_empty_finish_reason_reasoning_and_trailing_empty_choice_usage():
+    state = NativeStream("openai-compatible")
+    events = _feed(
+        state,
+        {"choices": [{"index": 0, "delta": {"reasoning_content": "think"}, "finish_reason": ""}]},
+        {"choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": ""}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": None}], "usage": USAGE},
+        "[DONE]",
+    )
+    result = state.finish()
+    assert result["content"] == "OK"
+    assert result["finish_reason"] == "stop"
+    assert state.final_usage is True
+    assert state.usage["completion_tokens"] == 2
+    assert [kind for kind, _, _ in events] == ["text_delta", "usage"]
+
+
+def test_openai_usage_chunk_with_omitted_choices():
+    state = NativeStream("openai-compatible")
+    _feed(
+        state,
+        {"choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": "stop"}]},
+        {"usage": USAGE},
+        "[DONE]",
+    )
+    assert state.finish()["content"] == "hi"
+    assert state.final_usage is True

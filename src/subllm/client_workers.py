@@ -122,6 +122,8 @@ def api_worker_request(
     timeout_seconds: float,
     request_id: str | None,
     response_format: Mapping[str, Any] | None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    tool_choice: Any = None,
     policy_file: Path | None = None,
 ) -> dict[str, Any]:
     worker_request: dict[str, Any] = {
@@ -137,6 +139,8 @@ def api_worker_request(
         "extra_headers": dict(route.extra_headers),
         "response_format": dict(response_format) if response_format is not None else None,
         "timeout_seconds": timeout_seconds,
+        **({"tools": [dict(tool) for tool in tools]} if tools else {}),
+        **({"tool_choice": tool_choice} if tools and tool_choice is not None else {}),
     }
     from .request_scope import current_scope
     scope = current_scope()
@@ -153,10 +157,25 @@ def api_worker_request(
 
 
 def _complete_openai_compatible(
-    route, messages, *, timeout_seconds, request_id, response_format, policy_file=None,
+    route,
+    messages,
+    *,
+    timeout_seconds,
+    request_id,
+    response_format,
+    tools=None,
+    tool_choice=None,
+    policy_file=None,
 ) -> CompletionResponse:
-    worker_request = api_worker_request(route, messages, timeout_seconds=timeout_seconds,
-                                        request_id=request_id, response_format=response_format)
+    worker_request = api_worker_request(
+        route,
+        messages,
+        timeout_seconds=timeout_seconds,
+        request_id=request_id,
+        response_format=response_format,
+        tools=tools,
+        tool_choice=tool_choice,
+    )
     result = _run_openai_worker(
         worker_request,
         timeout_seconds=timeout_seconds,
@@ -178,13 +197,18 @@ def _complete_openai_compatible(
         error.outcome = outcome
         error.private_exchange = result.get("exchange", {})
         raise error
+    tool_calls = tuple(dict(call) for call in result.get("tool_calls", ()) if isinstance(call, Mapping))
+    exchange = dict(result.get("exchange", {}))
+    if tool_calls:
+        exchange["tool_calls_present"] = True
     return CompletionResponse(
         content=str(result["content"]),
         provider=route.provider,
         model=route.wire_model,
         usage=dict(result["usage"]),
         finish_reason=str(result["finish_reason"]),
-        raw=result.get("exchange", {}),
+        raw=exchange,
+        tool_calls=tool_calls,
     )
 
 
@@ -234,7 +258,16 @@ def _run_openai_worker(
         ) from exc
     success_fields = {"schema", "status", "content", "usage", "finish_reason"}
     error_fields = {"schema", "status", "outcome", "provider_level", "retryable"}
-    if not isinstance(result, Mapping) or set(result) - {"exchange"} not in (success_fields, error_fields):
+    base_fields = set(result) - {"exchange"} if isinstance(result, Mapping) else set()
+    has_valid_tool_fields = (
+        isinstance(result, Mapping)
+        and result.get("status") == "SUCCESS"
+        and "tool_calls" in base_fields
+        and base_fields - {"tool_calls"} == success_fields
+    )
+    if not isinstance(result, Mapping) or (
+        base_fields not in (success_fields, error_fields) and not has_valid_tool_fields
+    ):
         raise _RetryableAttemptError(
             "OpenAI-compatible worker returned an invalid result",
             outcome="invalid_response",
@@ -249,7 +282,18 @@ def _run_openai_worker(
             provider_level=False,
         )
     if result.get("status") == "SUCCESS":
-        if not isinstance(result.get("content"), str) or not result["content"]:
+        tool_calls = result.get("tool_calls")
+        if tool_calls is not None and (
+            not isinstance(tool_calls, list)
+            or not tool_calls
+            or any(not isinstance(item, Mapping) for item in tool_calls)
+        ):
+            raise _RetryableAttemptError(
+                "OpenAI-compatible worker returned invalid tool_calls",
+                outcome="invalid_response",
+                provider_level=False,
+            )
+        if not isinstance(result.get("content"), str) or (not result["content"] and not tool_calls):
             raise _RetryableAttemptError(
                 "OpenAI-compatible worker returned empty content",
                 outcome="invalid_response",

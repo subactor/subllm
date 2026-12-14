@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import selectors
 import subprocess
@@ -16,6 +17,8 @@ from .errors import CompletionError
 from .native_http import decode_response_json
 from .stream_protocol import MAX_EVENT, MAX_OUTPUT, MAX_STREAM
 from .worker_lifetime import stop_group, wait_exit, worker_environment
+
+logger = logging.getLogger("subllm.stream")
 
 SUPPORTED = frozenset({"openai-compatible", "anthropic", "gemini-sdk"})
 ACTIVE_STREAM = ContextVar("subllm_active_stream", default=None)
@@ -77,7 +80,18 @@ def _write_request(process, encoded, controller, deadline):
     process.stdin.close()
 
 
-def invoke_stream(route, messages, *, timeout_seconds, request_id, response_format, cwd, policy_file=None):
+def invoke_stream(
+    route,
+    messages,
+    *,
+    timeout_seconds,
+    request_id,
+    response_format,
+    cwd,
+    policy_file=None,
+    tools=None,
+    tool_choice=None,
+):
     controller = ACTIVE_STREAM.get()
     from .request_scope import current_scope
     scope = current_scope()
@@ -85,8 +99,15 @@ def invoke_stream(route, messages, *, timeout_seconds, request_id, response_form
         scope.before_effect()
         controller.deadline = min(controller.deadline, scope.deadline)
     controller.begin_attempt(route)
-    request = api_worker_request(route, messages, timeout_seconds=timeout_seconds,
-                                 request_id=request_id, response_format=response_format)
+    request = api_worker_request(
+        route,
+        messages,
+        timeout_seconds=timeout_seconds,
+        request_id=request_id,
+        response_format=response_format,
+        tools=tools,
+        tool_choice=tool_choice,
+    )
     request["schema"] = "subllm.stream-worker-request/v1"
     encoded = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode()
     if len(encoded) > MAX_STREAM:
@@ -144,6 +165,16 @@ def invoke_stream(route, messages, *, timeout_seconds, request_id, response_form
                         if not isinstance(usage, dict) or not isinstance(finish, str) or type(tools) is not bool:
                             raise stream_error("INVALID-TERMINAL")
                         if kind == "error":
+                            logger.warning(
+                                "stream provider failure: provider=%s model=%s outcome=%s "
+                                "http_status=%s last_event=%s reason=%s",
+                                route.provider,
+                                route.wire_model,
+                                result.get("outcome"),
+                                result.get("http_status"),
+                                result.get("last_event_type"),
+                                result.get("reason"),
+                            )
                             if result.get("retryable") is True and not controller.observed:
                                 raise _RetryableAttemptError("provider stream unavailable",
                                     outcome=result.get("outcome", "transport_error"),

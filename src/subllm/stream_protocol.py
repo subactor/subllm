@@ -140,6 +140,8 @@ class NativeStream:
     def _openai(self, raw):
         result = []
         choices = raw.get("choices")
+        if choices is None and raw.get("usage") is not None:
+            choices = []
         if not isinstance(choices, list) or len(choices) > 1:
             raise StreamProtocolError("invalid stream choices")
         if choices:
@@ -147,16 +149,20 @@ class NativeStream:
             if not isinstance(choice, dict) or choice.get("index", 0) != 0:
                 raise StreamProtocolError("invalid choice index")
             delta = choice.get("delta", {})
-            if not isinstance(delta, dict) or self.finish_reason:
+            if not isinstance(delta, dict):
+                raise StreamProtocolError("delta after finish")
+            has_new_delta = (delta.get("content") not in (None, "")) or bool(delta.get("tool_calls"))
+            if self.finish_reason and (has_new_delta or raw.get("usage") is None):
                 raise StreamProtocolError("delta after finish")
             if delta.get("content") is not None:
                 result.append(self._text(delta["content"]))
             if delta.get("tool_calls"):
                 result.append(self._tool(delta["tool_calls"]))
-            if choice.get("finish_reason") is not None:
-                if not isinstance(choice["finish_reason"], str) or not choice["finish_reason"]:
+            raw_finish = choice.get("finish_reason")
+            if raw_finish is not None and raw_finish != "":
+                if not isinstance(raw_finish, str):
                     raise StreamProtocolError("invalid finish reason")
-                self.finish_reason = choice["finish_reason"]
+                self.finish_reason = raw_finish
         if raw.get("usage") is not None:
             # OpenAI sends usage in a separate empty-choices chunk; DeepSeek (and
             # gateways such as CometAPI) put it in the chunk carrying finish_reason.

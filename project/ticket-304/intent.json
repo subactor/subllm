@@ -1,0 +1,36 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-304",
+  "summary": "Fix custom OpenAI-compatible streaming and tool calling",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-304/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/client_routes.py",
+    "src/subllm/client_types.py",
+    "src/subllm/client_workers.py",
+    "src/subllm/openai_worker.py",
+    "src/subllm/proxy.py",
+    "src/subllm/proxy_stream.py",
+    "src/subllm/quality.py",
+    "src/subllm/stream_protocol.py",
+    "src/subllm/stream_transport.py",
+    "src/subllm/stream_worker.py",
+    "tests/test_custom_providers.py",
+    "tests/test_stream_protocol.py",
+    "tests/test_streaming_proxy.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
