@@ -220,3 +220,191 @@ def test_synthetic_controller_checkpoint_and_cycle_observations(monkeypatch, tmp
               "p95_full_cycle_seconds": cycles[math.ceil(0.95 * len(cycles)) - 1],
               "pricing_currency": None, "whole_forge_cycle": "NOT_RUN", "hard_real_time": False}
     (tmp_path / "s6-stream-benchmark.json").write_text(json.dumps(report, indent=2) + "\n")
+
+
+def test_proxy_stream_logs_provider_failure_reason_and_status(monkeypatch, tmp_path, caplog):
+    from urllib.error import HTTPError
+
+    with provider([], status=502) as (upstream, requests, *_):
+        policy(monkeypatch, tmp_path, upstream)
+        with caplog.at_level("WARNING", logger="subllm"), proxy_server(monkeypatch) as base:
+            payload = {
+                "model": "onedev-agent/code-edit",
+                "messages": [{"role": "user", "content": "test"}],
+                "stream": True,
+            }
+            request = Request(
+                base + "/v1/chat/completions",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with pytest.raises(HTTPError) as exc_info:
+                urlopen(request, timeout=20)
+            assert exc_info.value.code == 502
+            exc_info.value.close()
+    assert len(requests) == 1
+    assert any("http_status=502" in rec.message and "stream provider failure" in rec.message for rec in caplog.records)
+
+
+def test_proxy_stream_tools_complete_with_tool_calls_finish_reason(monkeypatch, tmp_path):
+    from test_streaming import sse
+
+    frames = [
+        sse({"choices": [{"index": 0, "delta": {"reasoning_content": "plan"}, "finish_reason": ""}]}),
+        sse({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "ping", "arguments": "{}"},
+                    }],
+                },
+                "finish_reason": "",
+            }],
+        }),
+        sse({
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 3},
+        }),
+        sse("[DONE]"),
+    ]
+    tools = [{"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}]
+    with provider(frames) as (upstream, requests, *_):
+        policy(monkeypatch, tmp_path, upstream)
+        with proxy_server(monkeypatch) as base:
+            payload = {
+                "model": "onedev-agent/code-edit",
+                "messages": [{"role": "user", "content": "call ping"}],
+                "tools": tools,
+                "tool_choice": "auto",
+                "stream": True,
+            }
+            request = Request(
+                base + "/v1/chat/completions",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request, timeout=20) as response:
+                body = response.read().decode()
+    assert requests[0][1]["tools"] == tools
+    assert requests[0][1]["tool_choice"] == "auto"
+    assert '"finish_reason": "tool_calls"' in body
+    assert '"SUBLLM-STREAM-TOOL-TURN-REQUIRED"' not in body
+    assert "data: [DONE]" in body
+
+
+def test_openai_worker_accepts_tools_on_custom_provider(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from subllm import load_policy_config
+    from subllm.openai_worker import _request
+    from subllm.policy import clear_custom_providers
+
+    base_policy = (Path(__file__).resolve().parents[1] / "subllm.toml").read_text()
+    policy_text = base_policy + (
+        '\n[custom_providers.custom-llm]\n'
+        'api_base = "https://custom.endpoint.com/v1"\n'
+        'default_model = "custom-model-v1"\n'
+        "priority = 50\n"
+    )
+    policy_file = tmp_path / "policy.toml"
+    policy_file.write_text(policy_text)
+    load_policy_config(cwd=tmp_path)
+    monkeypatch.setenv("SUBLLM_POLICY_FILE", str(policy_file))
+    try:
+        load_policy_config()
+        checked_tools = _request({
+            "schema": "subllm.openai-worker-request/v1",
+            "provider": "custom-llm",
+            "api_base": "https://custom.endpoint.com/v1",
+            "wire_model": "custom-model-v1",
+            "api_key": "",
+            "messages": [{"role": "user", "content": "hello"}],
+            "model_parameters": {},
+            "request_fields": {"user": "test-user"},
+            "extra_headers": {},
+            "response_format": None,
+            "tools": [{"type": "function", "function": {"name": "ping", "parameters": {"type": "object"}}}],
+            "tool_choice": "auto",
+        })
+        assert len(checked_tools["tools"]) == 1
+        assert checked_tools["tool_choice"] == "auto"
+    finally:
+        clear_custom_providers()
+
+
+def test_custom_provider_non_stream_forwards_tools_and_returns_tool_calls(monkeypatch, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.request import Request as UrlRequest
+    from urllib.request import urlopen
+
+    from subllm.policy import clear_custom_providers
+
+    observed = []
+
+    class ToolUpstreamHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            req_body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            observed.append(req_body)
+            payload = {
+                "id": "cmpl-tool-1",
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_abc",
+                            "type": "function",
+                            "function": {"name": "list_files", "arguments": '{"path":"."}'},
+                        }],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+            }
+            raw = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), ToolUpstreamHandler)
+    up_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    up_thread.start()
+    try:
+        policy(monkeypatch, tmp_path, f"http://127.0.0.1:{upstream.server_port}")
+        with proxy_server(monkeypatch) as base:
+            tools = [{"type": "function", "function": {"name": "list_files", "parameters": {"type": "object"}}}]
+            req = UrlRequest(
+                f"{base}/v1/chat/completions",
+                data=json.dumps({
+                    "model": "onedev-agent/code-edit",
+                    "messages": [{"role": "user", "content": "list files"}],
+                    "tools": tools,
+                    "tool_choice": "auto",
+                }).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req, timeout=20) as resp:
+                body = json.loads(resp.read().decode())
+    finally:
+        clear_custom_providers()
+        upstream.shutdown()
+        upstream.server_close()
+        up_thread.join(3)
+
+    assert len(observed) == 1
+    assert observed[0]["tools"] == tools
+    assert observed[0]["tool_choice"] == "auto"
+    choice = body["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["content"] is None
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "list_files"

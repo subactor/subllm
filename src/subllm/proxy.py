@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
 from pathlib import Path
@@ -909,12 +909,19 @@ def _route_attempt_budget(route: ResolvedRoute, messages: Sequence[Mapping[str, 
 def _complete_adaptive(adaptive_policy: Any, model_id: str, messages: Sequence[Mapping[str, Any]],
                        application: str, function: str, timeout_seconds: float, request_id: str,
                        response_format: Mapping[str, Any] | None,
-                       environ: Mapping[str, str] | None) -> CompletionResponse:
+                       environ: Mapping[str, str] | None,
+                       tools: Sequence[Mapping[str, Any]] | None = None,
+                       tool_choice: Any = None) -> CompletionResponse:
     if ACTIVE_STREAM.get() is not None:
         raise stream_error("UNSUPPORTED-ADAPTIVE")
+    adaptive_invoke = (
+        partial(_complete_route, tools=tools, tool_choice=tool_choice)
+        if (tools is not None or tool_choice is not None)
+        else _complete_route
+    )
     return adaptive.execute(adaptive_policy, model_id, messages,
         build_routes=lambda model: _build_model_resolved_routes(model, application, function, environ=environ),
-        invoke=_complete_route, timeout_seconds=timeout_seconds,
+        invoke=adaptive_invoke, timeout_seconds=timeout_seconds,
         response_format=response_format, request_id=request_id, environ=environ,
         minimum_class=adaptive_policy.get("routes", {}).get(f"{application}/{function}"))
 
@@ -930,6 +937,8 @@ def _complete_model_direct(
     response_format: Mapping[str, Any] | None = None,
     environ: Mapping[str, str] | None = None,
     provider_order: Sequence[str] | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    tool_choice: Any = None,
 ) -> CompletionResponse:
     """Execute completion directly for a declared model with sequential failover across providers."""
     if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -953,7 +962,7 @@ def _complete_model_direct(
                 diagnostic_code="SUBLLM-LOCAL-ONLY-BLOCKED",
             )
         return _complete_adaptive(adaptive_policy, model_id, messages, application, function, timeout_seconds,
-                                  request_id, response_format, environ)
+                                  request_id, response_format, environ, tools=tools, tool_choice=tool_choice)
     routes = _build_model_resolved_routes(model_id, application, function, environ=environ)
     if not routes:
         if local_only:
@@ -990,8 +999,9 @@ def _complete_model_direct(
         attempt_timeout = min(remaining, attempt_budget)
         attempt_started = time.monotonic()
         try:
+            route_kwargs = {"tools": tools, "tool_choice": tool_choice} if (tools or tool_choice is not None) else {}
             response = _complete_route(route, messages, timeout_seconds=attempt_timeout, request_id=request_id,
-                                       response_format=response_format, cwd=_safe_cwd())
+                                       response_format=response_format, cwd=_safe_cwd(), **route_kwargs)
         except _RetryableAttemptError as exc:
             if exc.provider_level:
                 record_failure(route.provider, reason=exc.outcome,
@@ -2055,6 +2065,12 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             attempt_id=getattr(self, "_last_attempt_id", None),
             auth_owner=getattr(self, "_auth_owner", None),
         )
+        message_payload: dict[str, Any] = {
+            "role": "assistant",
+            "content": response.content if (response.content or not response.tool_calls) else None,
+        }
+        if response.tool_calls:
+            message_payload["tool_calls"] = [dict(call) for call in response.tool_calls]
         self._json(200, {
             "id": req_id,
             "object": "chat.completion",
@@ -2062,8 +2078,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             "model": response.model,
             "choices": [{
                 "index": 0,
-                "message": {"role": "assistant", "content": response.content},
-                "finish_reason": response.finish_reason or "stop",
+                "message": message_payload,
+                "finish_reason": response.finish_reason or ("tool_calls" if response.tool_calls else "stop"),
             }],
             "usage": _openai_usage(response.usage),
         }, extra_headers=self._completion_headers(response, duration_ms, ticket,
@@ -2265,12 +2281,23 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         extra_env = {"environ": local_only_environ()} if getattr(self, "_offline_override", False) else {}
         provider_order = _provider_order_from_headers(getattr(self, "headers", None))
         provider_order_kwargs = {"provider_order": provider_order} if provider_order else {}
+        raw_tools = payload.get("tools")
+        tools = (
+            [dict(item) for item in raw_tools if isinstance(item, Mapping)]
+            if isinstance(raw_tools, list) and raw_tools else None
+        )
+        tool_choice = payload.get("tool_choice") if tools else None
+        tool_kwargs: dict[str, Any] = {}
+        if tools:
+            tool_kwargs["tools"] = tools
+            if tool_choice is not None:
+                tool_kwargs["tool_choice"] = tool_choice
 
         adaptive_policy = adaptive.policy(**extra_env)
         if adaptive_policy and adaptive.requested_class(adaptive_policy, clean_model) is not None:
             return _complete_model_direct(clean_model, messages, application=app or "subactor-proxy",
                 function=func or "chat", timeout_seconds=effective_timeout,
-                request_id=req_id, response_format=response_format, **extra_env, **provider_order_kwargs)
+                request_id=req_id, response_format=response_format, **extra_env, **provider_order_kwargs, **tool_kwargs)
 
         # 1. Explicit auto-routed alias advertised by OQLLM/TellMesh
         if clean_model == "subllm/auto":
@@ -2286,6 +2313,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 response_format=response_format,
                 **extra_env,
                 **provider_order_kwargs,
+                **tool_kwargs,
             )
 
         # 2. Direct application/function notation e.g. "koru-agent/queue-executor"
@@ -2300,6 +2328,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                     request_id=req_id,
                     response_format=response_format,
                     **extra_env,
+                    **tool_kwargs,
                 )
 
         # 3. If app and func specified from headers and exists in ROUTES
@@ -2313,6 +2342,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 response_format=response_format,
                 **extra_env,
                 **provider_order_kwargs,
+                **tool_kwargs,
             )
 
         # 4. Model is a known catalog model in MODELS (including slashed IDs like qwen/qwen3-coder-next)
@@ -2327,6 +2357,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 response_format=response_format,
                 **extra_env,
                 **provider_order_kwargs,
+                **tool_kwargs,
             )
 
         if effective_mode == "local_only":
@@ -2340,7 +2371,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
         # 4. Fallback to default subactor-proxy/chat
         return complete("subactor-proxy", "chat", messages, timeout_seconds=effective_timeout, request_id=req_id,
-                        response_format=response_format, **extra_env)
+                        response_format=response_format, **extra_env, **tool_kwargs)
 
     def _forward_upstream(self, method: str, path: str, payload: Any | None) -> None:
         url = f"{self.ollama_upstream.rstrip('/')}{path}"

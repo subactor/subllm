@@ -32,7 +32,15 @@ def _request(source: Any, *, transports=frozenset({"openai-compatible"}),
         "schema", "provider", "api_base", "wire_model", "api_key", "messages",
         "model_parameters", "request_fields", "extra_headers", "response_format",
     }
-    optional = {"capture_exchange", "timeout_seconds", "max_tokens", "policy_sha256", "catalog_sha256"}
+    optional = {
+        "capture_exchange",
+        "timeout_seconds",
+        "max_tokens",
+        "policy_sha256",
+        "catalog_sha256",
+        "tools",
+        "tool_choice",
+    }
     if not isinstance(source, Mapping) or set(source) - optional != fields:
         raise CompletionError("OpenAI worker request must be a closed JSON object")
     if source.get("schema") != schema:
@@ -99,6 +107,19 @@ def _request(source: Any, *, transports=frozenset({"openai-compatible"}),
             raise CompletionError("OpenAI worker extra headers are not safe")
     if source.get("response_format") is not None and not isinstance(source["response_format"], Mapping):
         raise CompletionError("OpenAI worker response_format must be an object or null")
+    if "tools" in source:
+        tools = source["tools"]
+        if (
+            not isinstance(tools, list)
+            or not 1 <= len(tools) <= 256
+            or any(not isinstance(item, Mapping) for item in tools)
+        ):
+            raise CompletionError("OpenAI worker tools must be a list of 1 to 256 objects")
+    if "tool_choice" in source:
+        if "tools" not in source:
+            raise CompletionError("OpenAI worker tool_choice requires tools")
+        if not isinstance(source["tool_choice"], (str, Mapping)):
+            raise CompletionError("OpenAI worker tool_choice must be a string or object")
     # The one-shot worker reads the selected policy at process startup, together
     # with its provider catalogue. Reloading here can clear registered entries.
     runtime = _RUNTIME_POLICY
@@ -218,6 +239,11 @@ def request_body(source: Mapping[str, Any]) -> dict[str, Any]:
         body["max_completion_tokens" if source["provider"] == "codex" else "max_tokens"] = limit
     if source["response_format"] is not None:
         body["response_format"] = dict(source["response_format"])
+    if "tools" in source:
+        body["tools"] = [dict(tool) for tool in source["tools"]]
+    if "tool_choice" in source:
+        choice = source["tool_choice"]
+        body["tool_choice"] = dict(choice) if isinstance(choice, Mapping) else choice
     return body
 
 
@@ -241,7 +267,7 @@ def http_request(source, body):
 
 def _extract_worker_completion(
     raw: Mapping[str, Any], *, native_ollama: bool,
-) -> tuple[str | None, str, Any, str | None]:
+) -> tuple[str | None, str, Any, str | None, list[dict[str, Any]]]:
     if native_ollama:
         message = raw.get("message") if isinstance(raw, Mapping) else {}
         content = message.get("content") if isinstance(message, Mapping) else None
@@ -255,7 +281,7 @@ def _extract_worker_completion(
             usage["completion_tokens"] = eval_count
         if len(usage) == 2:
             usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
-        return content, finish_reason, usage, None
+        return content, finish_reason, usage, None, []
     choice = raw["choices"][0]
     message = choice.get("message") if isinstance(choice, Mapping) else {}
     content = message.get("content") if isinstance(message, Mapping) else None
@@ -264,7 +290,12 @@ def _extract_worker_completion(
         (message.get("reasoning_content") or message.get("reasoning"))
         if isinstance(message, Mapping) else None
     )
-    return content, finish_reason, raw.get("usage"), reasoning
+    raw_tool_calls = message.get("tool_calls") if isinstance(message, Mapping) else None
+    tool_calls = (
+        [dict(call) for call in raw_tool_calls if isinstance(call, Mapping)]
+        if isinstance(raw_tool_calls, list) else []
+    )
+    return content, finish_reason, raw.get("usage"), reasoning, tool_calls
 
 
 def _execute(source: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -335,12 +366,12 @@ def _execute(source: Mapping[str, Any]) -> Mapping[str, Any]:
     raw = None
     try:
         raw = decode_response_json(payload)
-        content, finish_reason, usage, reasoning = _extract_worker_completion(
+        content, finish_reason, usage, reasoning, tool_calls = _extract_worker_completion(
             raw, native_ollama=native_ollama,
         )
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         return finish(_error("invalid_response", provider_level=False, retryable=True), raw)
-    if not isinstance(content, str) or not content:
+    if (not isinstance(content, str) or not content) and not tool_calls:
         if finish_reason == "length" and isinstance(reasoning, str) and reasoning:
             usage_map = usage if isinstance(usage, Mapping) else {}
             details = usage_map.get("completion_tokens_details") if isinstance(usage_map, Mapping) else {}
@@ -364,9 +395,10 @@ def _execute(source: Mapping[str, Any]) -> Mapping[str, Any]:
     return finish({
         "schema": "subllm.openai-worker-result/v1",
         "status": "SUCCESS",
-        "content": content,
+        "content": content if isinstance(content, str) else "",
         "usage": dict(usage) if isinstance(usage, Mapping) else {},
         "finish_reason": finish_reason,
+        **({"tool_calls": tool_calls} if tool_calls else {}),
     }, raw)
 
 

@@ -130,6 +130,8 @@ def _invoke_route(
     response_format: Mapping[str, Any] | None,
     cwd: Path,
     policy_file: Path | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    tool_choice: Any = None,
 ) -> CompletionResponse:
     scope = current_scope()
     if scope is not None:
@@ -141,7 +143,7 @@ def _invoke_route(
         return invoke_stream(route, messages, timeout_seconds=timeout_seconds, request_id=request_id,
                              response_format=_codex_response_format(response_format)
                              if route.provider == "codex" else response_format,
-                             cwd=cwd, policy_file=policy_file)
+                             cwd=cwd, policy_file=policy_file, tools=tools, tool_choice=tool_choice)
     if route.transport in CLI_EXECUTABLES:
         from . import agy_cli, claude_cli, codex_cli, cursor_cli
         from .cli_accounts import invoke_with_account_rotation
@@ -192,6 +194,8 @@ def _invoke_route(
             timeout_seconds=timeout_seconds,
             request_id=request_id,
             response_format=_codex_response_format(response_format) if route.provider == "codex" else response_format,
+            tools=tools,
+            tool_choice=tool_choice,
             policy_file=policy_file,
         )
     raise CompletionError(f"provider {route.provider} uses unsupported transport {route.transport}")
@@ -208,6 +212,8 @@ def _complete_route(
     cwd: Path,
     policy_file: Path | None = None,
     quality_gate: ResponseValidator | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    tool_choice: Any = None,
 ) -> CompletionResponse:
     require_supported(route)
     from .runtime_profile import apply_request_parameters
@@ -227,7 +233,7 @@ def _complete_route(
                 reservation.dispatched = True
                 response = _invoke_route(route, messages, timeout_seconds=timeout_seconds,
                                          request_id=request_id, response_format=response_format, cwd=cwd,
-                                         policy_file=policy_file)
+                                         policy_file=policy_file, tools=tools, tool_choice=tool_choice)
                 reservation.finish(response.usage)
                 response = bind_response(response)
                 verify_current()
@@ -356,6 +362,8 @@ def _complete(
     model: str | None = None,
     quality_gate: ResponseValidator | None = None,
     quality_schema: Mapping[str, Any] | bool | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    tool_choice: Any = None,
     _runtime_policy=None,
     _routes=None,
 ) -> CompletionResponse:
@@ -414,9 +422,14 @@ def _complete(
         for provider, credential in (credentials or {}).items():
             if provider in PROVIDERS:
                 environment[PROVIDERS[provider].api_key_env] = credential
+        adaptive_invoke = (
+            partial(_complete_route, quality_gate=quality_gate, tools=tools, tool_choice=tool_choice)
+            if (quality_gate is not None or tools is not None or tool_choice is not None)
+            else _complete_route
+        )
         return adaptive.execute(config, "__route__", messages,
             build_routes=lambda model: _build_model_resolved_routes(model, application, function, environ=environment),
-            invoke=partial(_complete_route, quality_gate=quality_gate) if quality_gate is not None else _complete_route,
+            invoke=adaptive_invoke,
             timeout_seconds=timeout_seconds,
             response_format=response_format, request_id=request_id, cwd=Path(cwd) if cwd else None, environ=environment)
     if local_only:
@@ -473,6 +486,8 @@ def _complete(
                 response_format=response_format,
                 cwd=Path(cwd) if cwd is not None else Path.cwd(),
                 policy_file=runtime_policy.source,
+                tools=tools,
+                tool_choice=tool_choice,
                 **({"quality_gate": quality_gate} if quality_gate is not None else {}),
             )
         except _RetryableAttemptError as exc:
@@ -540,6 +555,8 @@ def complete(
     cache: CompletionCache | None = None,
     force_generation: bool = False,
     provider_order: Sequence[str] | None = None,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    tool_choice: Any = None,
 ) -> CompletionResponse:
     """Complete within policy and return immutable native persistence receipts.
 
@@ -609,12 +626,13 @@ def complete(
                 application, function, messages, timeout_seconds=effective_timeout,
                 request_id=request_id, response_format=response_format, environ=environ,
                 credentials=credentials, cwd=cwd, model=model, quality_gate=quality_gate,
-                quality_schema=quality_schema, _runtime_policy=runtime_policy, _routes=routes,
+                quality_schema=quality_schema, tools=tools, tool_choice=tool_choice,
+                _runtime_policy=runtime_policy, _routes=routes,
             )
             return replace(response, audit=capture.receipt(), generation=generation.receipt())
 
         from .runtime_profile import request_parameters_active
-        if cache is None or request_parameters_active():
+        if cache is None or tools or request_parameters_active():
             return invoke()
         return cached_complete(
             cache, invoke, application=application, function=function, messages=messages,

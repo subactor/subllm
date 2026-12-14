@@ -47,6 +47,7 @@ class CompletionResponse:
     audit: CompletionAudit | None = None
     generation: GenerationUsage | None = None
     cache: CompletionCacheReceipt | None = None
+    tool_calls: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

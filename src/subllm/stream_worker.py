@@ -11,7 +11,7 @@ from . import anthropic_api, gemini_api, openai_worker
 from .errors import CompletionError
 from .native_http import MAX_ERROR_RESPONSE_BYTES, open_request
 from .policy import PROVIDERS
-from .stream_protocol import MAX_EVENT, NativeStream, sse_events
+from .stream_protocol import MAX_EVENT, NativeStream, StreamProtocolError, sse_events
 
 TRANSPORTS = frozenset({"openai-compatible", "anthropic", "gemini-sdk"})
 
@@ -97,7 +97,13 @@ def main():
     from .worker_lifetime import install_owner_guard
     install_owner_guard()
     state = None
-    failure = {"outcome": "invalid_response", "retryable": False, "provider_level": False}
+    http_status: int | None = None
+    last_event_type = ""
+    failure: dict[str, object] = {
+        "outcome": "invalid_response",
+        "retryable": False,
+        "provider_level": False,
+    }
     try:
         encoded = sys.stdin.buffer.read(openai_worker.MAX_OPENAI_WORKER_REQUEST_BYTES + 1)
         if len(encoded) > openai_worker.MAX_OPENAI_WORKER_REQUEST_BYTES:
@@ -109,6 +115,7 @@ def main():
         state = NativeStream(transport, bounded="max_tokens" in source)
         wire = request(source, transport)
         with open_request(wire, timeout=source["timeout_seconds"]) as response:
+            http_status = getattr(response, "status", 200)
             ctype = response.headers.get_content_type()
             if native_ollama:
                 if ctype not in {"application/x-ndjson", "application/json"}:
@@ -118,8 +125,11 @@ def main():
             if ctype != "text/event-stream":
                 raise ValueError("provider did not return SSE")
             emit("provider_event", native_type="opened")
+            last_event_type = "opened"
             for event, identity, data in sse_events(response):
+                last_event_type = event or "message"
                 for kind, text, value in state.feed(event, data):
+                    last_event_type = kind
                     if kind == "usage":
                         value = json.dumps({"usage": state.usage, "final": state.final_usage})
                     emit(kind, text=text, data=value, native_id=identity, native_type=event)
@@ -131,17 +141,25 @@ def main():
             emit("result", data=json.dumps(result, ensure_ascii=True))
         return 0
     except HTTPError as error:
-        status = error.code
+        http_status = error.code
         # Bounded drain/close, without exposing server text or credentials.
         error.read(MAX_ERROR_RESPONSE_BYTES + 1)
         error.close()
-        failure = {"outcome": "model_unavailable" if status == 404 else f"http_{status}",
-                   "retryable": status in {401, 402, 403, 404, 408, 409, 425, 429} or status >= 500,
-                   "provider_level": status != 404}
+        failure = {"outcome": "model_unavailable" if http_status == 404 else f"http_{http_status}",
+                   "retryable": http_status in {401, 402, 403, 404, 408, 409, 425, 429} or http_status >= 500,
+                   "provider_level": http_status != 404,
+                   "reason": f"http_{http_status}"}
     except (TimeoutError, URLError, OSError):
-        failure = {"outcome": "transport_error", "retryable": True, "provider_level": True}
-    except Exception:
-        pass  # Only fixed diagnostics enter the public worker channel.
+        failure = {"outcome": "transport_error", "retryable": True, "provider_level": True,
+                   "reason": "transport_error"}
+    except (StreamProtocolError, CompletionError, ValueError) as exc:
+        failure["reason"] = str(exc)[:120]
+    except Exception as exc:
+        failure["reason"] = type(exc).__name__
+    if http_status is not None:
+        failure["http_status"] = http_status
+    if last_event_type:
+        failure["last_event_type"] = last_event_type
     if state is not None:
         usage = dict(state.usage)
         if not state.final_usage:
