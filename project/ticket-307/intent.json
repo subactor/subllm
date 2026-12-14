@@ -1,0 +1,26 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-307",
+  "summary": "Fix ruff import sorting and line length in split policy_config modules",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-307/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/policy_config.py",
+    "src/subllm/policy_config_types.py",
+    "src/subllm/policy_config_validators.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

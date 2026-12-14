@@ -10,11 +10,11 @@ from .errors import CompletionError, InvalidPolicyError
 from .generation import token_limit
 from .policy import MODELS
 from .policy_config_types import (
-    EXECUTION_MODES,
     _CUSTOM_ID_RE,
     _DEFAULTS,
     _ENV_NAME_RE,
     _LOCAL_HOSTS,
+    EXECUTION_MODES,
     ApplicationPolicyConfig,
     CustomProviderConfig,
     ExecutionPolicyConfig,
@@ -141,7 +141,11 @@ def _validate_execution(raw: object, *, source: Path) -> ExecutionPolicyConfig:
     uncredited_cooldown = 3600.0
     if "uncredited_cooldown_seconds" in raw:
         uncredited_cooldown = _bounded_number(
-            raw["uncredited_cooldown_seconds"], name="uncredited_cooldown_seconds", minimum=0.0, maximum=604_800.0, source=source,
+            raw["uncredited_cooldown_seconds"],
+            name="uncredited_cooldown_seconds",
+            minimum=0.0,
+            maximum=604_800.0,
+            source=source,
         )
     return ExecutionPolicyConfig(
         failover_enabled=enabled,

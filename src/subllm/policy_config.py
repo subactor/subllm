@@ -12,15 +12,15 @@ from pathlib import Path
 from types import MappingProxyType
 
 from .errors import InvalidPolicyError
-from .policy import APPLICATIONS, CATALOG_PROVIDER_DEFAULTS, LEGACY_APPLICATION_IDS, ProviderSpec, clear_custom_providers, register_custom_provider
+from .policy import (
+    APPLICATIONS,
+    CATALOG_PROVIDER_DEFAULTS,
+    LEGACY_APPLICATION_IDS,
+    ProviderSpec,
+    clear_custom_providers,
+    register_custom_provider,
+)
 from .policy_config_types import (
-    EXECUTION_MODES,
-    SUBLLM_ATTEMPT_TIMEOUT_SECONDS,
-    SUBLLM_EXECUTION_MODE,
-    SUBLLM_FAILURE_THRESHOLD,
-    SUBLLM_POLICY_FILE,
-    SUBLLM_SLOW_RESPONSE_SECONDS,
-    SUBLLM_UNCREDITED_COOLDOWN_SECONDS,
     _APPLICATION_DEFAULTS,
     _CUSTOM_ID_RE,
     _DEFAULTS,
@@ -28,6 +28,13 @@ from .policy_config_types import (
     _EXECUTION_DEFAULTS,
     _LOCAL_HOSTS,
     _REMOTE_BUILTIN_PROVIDERS,
+    EXECUTION_MODES,
+    SUBLLM_ATTEMPT_TIMEOUT_SECONDS,
+    SUBLLM_EXECUTION_MODE,
+    SUBLLM_FAILURE_THRESHOLD,
+    SUBLLM_POLICY_FILE,
+    SUBLLM_SLOW_RESPONSE_SECONDS,
+    SUBLLM_UNCREDITED_COOLDOWN_SECONDS,
     ApplicationPolicyConfig,
     CustomProviderConfig,
     ExecutionPolicyConfig,
@@ -36,9 +43,11 @@ from .policy_config_types import (
     _environment_number,
     _execution_with_environment,
     is_local_only_route,
-    normalize_execution_mode as _normalize_execution_mode,
     normalize_timeout_key_part,
     resolve_attempt_timeout,
+)
+from .policy_config_types import (
+    normalize_execution_mode as _normalize_execution_mode,
 )
 from .policy_config_validators import (
     _bounded_number,
@@ -177,7 +186,11 @@ def _normalize_application_rows(raw: dict[str, object], source: Path) -> dict[st
         # New catalog applications inherit declared metadata without rewriting
         # every existing operator TOML file during the compatibility release.
         application_rows = {
-            **{name: asdict(value) for name, value in _APPLICATION_DEFAULTS.items() if name not in LEGACY_APPLICATION_IDS},
+            **{
+                name: asdict(value)
+                for name, value in _APPLICATION_DEFAULTS.items()
+                if name not in LEGACY_APPLICATION_IDS
+            },
             **application_rows,
         }
     if isinstance(application_rows, dict):
