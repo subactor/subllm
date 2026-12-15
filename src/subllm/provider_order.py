@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from types import MappingProxyType
 
@@ -91,6 +92,11 @@ def provider_order(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:
+    raw_env = os.environ if environ is None else environ
+    if raw_env.get("SUBLLM_CREDENTIAL_SOURCE", "process").strip() == "lockerless":
+        explicit = explicit_provider_order(environ=raw_env)
+        if explicit is not None:
+            return explicit
     environment = merged_environment(environ=environ)
     explicit = explicit_provider_order(environ=environment)
     if explicit is not None:

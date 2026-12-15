@@ -729,3 +729,21 @@ def test_execution_mode_local_only_blocks_cloud_and_cli_with_zero_remote_calls(m
     with pytest.raises(ProfileError, match="Ollama API"), ollama_parameter_scope({"num_ctx": 4096}):
         pass
 
+
+def test_policy_reads_do_not_invoke_lockerless_when_lockerless_source_enabled(monkeypatch) -> None:
+    from subllm import credential_env
+    from subllm.policy_config import resolve_attempt_timeout
+
+    def forbidden_lockerless(*_args, **_kwargs):
+        raise AssertionError("load_lockerless_environment should not run for policy settings")
+
+    monkeypatch.setattr(credential_env, "load_lockerless_environment", forbidden_lockerless)
+    env = {
+        "SUBLLM_CREDENTIAL_SOURCE": "lockerless",
+        "SUBLLM_EXECUTION_MODE": "local_only",
+        "SUBLLM_ATTEMPT_TIMEOUT_SECONDS": "42",
+        "SUBLLM_LOCKERLESS_CREDENTIALS_FILE": "/nonexistent/lockerless.json",
+    }
+    cfg = load_policy_config(environ=env)
+    assert cfg.execution.execution_mode == "local_only"
+    assert resolve_attempt_timeout("ollama", "d1:3b", environ=env) == 42.0

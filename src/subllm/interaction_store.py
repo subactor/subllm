@@ -35,16 +35,17 @@ def default_postgres_dsn(environ: Mapping[str, str] | None = None) -> str | None
         val = env.get(name, "").strip()
         if val:
             return val
-    try:
-        from .credential_env import merged_environment
+    if env.get("SUBLLM_CREDENTIAL_SOURCE", "process").strip() != "lockerless":
+        try:
+            from .credential_env import merged_environment
 
-        merged = merged_environment(environ=env)
-        for name in candidates:
-            val = merged.get(name, "").strip()
-            if val:
-                return val
-    except Exception:
-        pass
+            merged = merged_environment(environ=env)
+            for name in candidates:
+                val = merged.get(name, "").strip()
+                if val:
+                    return val
+        except Exception:
+            pass
     local_dev = env.get("SUBLLM_USE_LOCAL_POSTGRES", "1").strip().lower()
     if local_dev not in {"0", "false", "no"}:
         try:

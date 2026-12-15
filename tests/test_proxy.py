@@ -1267,3 +1267,33 @@ def test_provider_order_header_is_parsed_without_changing_the_body():
     assert proxy._provider_order_from_headers({"X-Subllm-Provider-Order": ""}) is None
     assert proxy._provider_order_from_headers({"X-Subllm-Provider-Order": "ollama, cometapi"}) == ("ollama", "cometapi")
     assert proxy._provider_order_from_headers({"X-Subactor-Provider-Order": "cometapi"}) == ("cometapi",)
+
+
+def test_proxy_health_succeeds_without_lockerless_lease(proxy_server, monkeypatch):
+    from subllm import credential_env
+
+    def forbidden_lockerless(*_args, **_kwargs):
+        raise AssertionError("load_lockerless_environment should not run on GET /health")
+
+    monkeypatch.setattr(credential_env, "load_lockerless_environment", forbidden_lockerless)
+    monkeypatch.setenv("SUBLLM_CREDENTIAL_SOURCE", "lockerless")
+    monkeypatch.setenv("SUBLLM_LOCKERLESS_CREDENTIALS_FILE", "/nonexistent/lockerless.json")
+    status, body, _ = _request("GET", f"{proxy_server[0]}/health")
+    assert status == 200
+    assert body["status"] == "ok"
+
+
+def test_proxy_returns_503_json_when_credential_source_unavailable(proxy_server, monkeypatch):
+    from subllm.errors import CredentialFileError
+
+    def broken_credentials(*_args, **_kwargs):
+        raise CredentialFileError("lockerless API GET /api/v1/secrets failed: timed out")
+
+    monkeypatch.setattr(proxy.SubLLMProxyHandler, "_execute_model_or_route", broken_credentials)
+    status, body, _ = _request("POST", f"{proxy_server[0]}/v1/chat/completions", {
+        "model": "glm-5.3",
+        "messages": [{"role": "user", "content": "fixture"}],
+    })
+    assert status == 503
+    assert body["error"]["code"] == "CREDENTIAL_SOURCE_UNAVAILABLE"
+    assert "timed out" in body["error"]["message"]

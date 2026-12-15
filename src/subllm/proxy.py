@@ -35,6 +35,7 @@ from .credential_env import credential_is_valid, merged_environment
 from .errors import (
     QUALITY_VALIDATOR_ERROR_CODE,
     CompletionError,
+    CredentialFileError,
     InvalidPolicyError,
     InvalidResponseContractError,
     SubLLMError,
@@ -1311,47 +1312,50 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        if path == "/v1/ai/capabilities":
-            from .audio import speech_capabilities
-            self._json(200, {**speech_capabilities(), **self._runtime_version_capabilities()})
-            return
+        try:
+            if path == "/v1/ai/capabilities":
+                from .audio import speech_capabilities
+                self._json(200, {**speech_capabilities(), **self._runtime_version_capabilities()})
+                return
 
-        if path == "/v1/ai/residency":
-            alive = is_upstream_ollama_alive(self.ollama_upstream)
-            self._json(200, LOCAL_ADMISSION.snapshot(self.ollama_upstream, upstream_alive=alive))
-            return
+            if path == "/v1/ai/residency":
+                alive = is_upstream_ollama_alive(self.ollama_upstream)
+                self._json(200, LOCAL_ADMISSION.snapshot(self.ollama_upstream, upstream_alive=alive))
+                return
 
-        if path in {"", "/", "/health"}:
-            from .cli_accounts import account_hub_status
+            if path in {"", "/", "/health"}:
+                from .cli_accounts import account_hub_status
 
-            health_payload: dict[str, Any] = {
-                "status": "ok",
-                "service": "subllm-proxy",
-                "version": _package_version(),
-                "execution_mode": load_policy_config().execution.execution_mode,
-                "upstream_ollama": is_upstream_ollama_alive(self.ollama_upstream, fresh=True),
-            }
-            hub_status = account_hub_status()
-            if hub_status is not None:
-                health_payload["account_hub"] = hub_status
-            self._json(200, health_payload)
-            return
+                health_payload: dict[str, Any] = {
+                    "status": "ok",
+                    "service": "subllm-proxy",
+                    "version": _package_version(),
+                    "execution_mode": load_policy_config().execution.execution_mode,
+                    "upstream_ollama": is_upstream_ollama_alive(self.ollama_upstream, fresh=True),
+                }
+                hub_status = account_hub_status()
+                if hub_status is not None:
+                    health_payload["account_hub"] = hub_status
+                self._json(200, health_payload)
+                return
 
-        if path in {"/v1/models", "/api/tags"}:
-            self._serve_model_catalog(path)
-            return
+            if path in {"/v1/models", "/api/tags"}:
+                self._serve_model_catalog(path)
+                return
 
-        if path == "/api/version":
-            info = self._runtime_version_capabilities()
-            self._json(200, {"version": info["backend_version"] or info["proxy_version"], **info})
-            return
+            if path == "/api/version":
+                info = self._runtime_version_capabilities()
+                self._json(200, {"version": info["backend_version"] or info["proxy_version"], **info})
+                return
 
-        # Upstream proxy fallback
-        if is_upstream_ollama_alive(self.ollama_upstream):
-            self._forward_upstream("GET", path, None)
-            return
+            # Upstream proxy fallback
+            if is_upstream_ollama_alive(self.ollama_upstream):
+                self._forward_upstream("GET", path, None)
+                return
 
-        self._error(404, "PROXY-404", f"path '{path}' is not registered")
+            self._error(404, "PROXY-404", f"path '{path}' is not registered")
+        except CredentialFileError as exc:
+            self._error(503, "CREDENTIAL_SOURCE_UNAVAILABLE", str(exc))
 
     # Ordered POST routes: (path set, handler method, response_format schema gate).
     _POST_ROUTES: tuple[tuple[frozenset[str], str, bool], ...] = (
@@ -1434,7 +1438,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self._forward_contract = None
-        self._effective_execution_mode = load_policy_config().execution.execution_mode
+        self._effective_execution_mode = None
         self._offline_override = False
         self._init_request_deadline()
         if not self._init_request_correlation():
@@ -1444,27 +1448,31 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
         if self._reject_foreign_origin():
             return
-        path = urlparse(self.path).path
-        payload = self._read_json()
-        if payload is None:
-            return
-        if not isinstance(payload, Mapping):
-            self._error(400, "INVALID_REQUEST", "JSON object payload is required")
-            return
-        if path in {"/v1/speech/transcribe", "/v1/speech/synthesize"}:
-            self._handle_speech(path, payload)
-            return
-        for paths, handler, gated in self._POST_ROUTES:
-            if path in paths:
-                if gated and self._schema_gate_rejects(payload):
-                    return
-                getattr(self, handler)(payload)
+        try:
+            self._effective_execution_mode = load_policy_config().execution.execution_mode
+            path = urlparse(self.path).path
+            payload = self._read_json()
+            if payload is None:
                 return
-        # Upstream Ollama forward fallback
-        if is_upstream_ollama_alive(self.ollama_upstream):
-            self._forward_upstream("POST", path, payload)
-            return
-        self._error(404, "PROXY-404", f"path '{path}' is not registered")
+            if not isinstance(payload, Mapping):
+                self._error(400, "INVALID_REQUEST", "JSON object payload is required")
+                return
+            if path in {"/v1/speech/transcribe", "/v1/speech/synthesize"}:
+                self._handle_speech(path, payload)
+                return
+            for paths, handler, gated in self._POST_ROUTES:
+                if path in paths:
+                    if gated and self._schema_gate_rejects(payload):
+                        return
+                    getattr(self, handler)(payload)
+                    return
+            # Upstream Ollama forward fallback
+            if is_upstream_ollama_alive(self.ollama_upstream):
+                self._forward_upstream("POST", path, payload)
+                return
+            self._error(404, "PROXY-404", f"path '{path}' is not registered")
+        except CredentialFileError as exc:
+            self._error(503, "CREDENTIAL_SOURCE_UNAVAILABLE", str(exc))
 
     def _handle_decide_warmup(self, payload: Any) -> None:
         """SUB-03: load the local decision model before the first decision after idle."""
@@ -2750,6 +2758,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 else "local_model_unavailable",
             )
             self._local_model_unavailable(str(error), reason=reason)
+        elif isinstance(error, CredentialFileError):
+            self._error(503, "CREDENTIAL_SOURCE_UNAVAILABLE", str(error))
         else:
             return False
         return True
