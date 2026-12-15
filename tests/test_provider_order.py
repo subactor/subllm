@@ -147,3 +147,17 @@ def test_explicit_cli_order_does_not_bypass_quota_cooldown() -> None:
     assert healthy[-1].provider == "ollama"
     recovered = order_by_health(tuple(routes), now=101 + policy.cooldown_seconds)
     assert "codex-cli" in [r.provider for r in recovered]
+
+
+def test_explicit_provider_order_skips_lockerless_lease(monkeypatch) -> None:
+    from subllm import credential_env
+
+    def forbidden_lockerless(*_args, **_kwargs):
+        raise AssertionError("load_lockerless_environment should not run for explicit provider order")
+
+    monkeypatch.setattr(credential_env, "load_lockerless_environment", forbidden_lockerless)
+    assert provider_order(environ={
+        "SUBLLM_CREDENTIAL_SOURCE": "lockerless",
+        SUBLLM_PROVIDER_ORDER: "zai,ollama",
+    }) == ("zai", "ollama")
+

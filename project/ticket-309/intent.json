@@ -1,0 +1,30 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-309",
+  "summary": "Decouple policy env reads from Lockerless lease and return 503 on CredentialFileError in proxy",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-309/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/interaction_store.py",
+    "src/subllm/policy_config_types.py",
+    "src/subllm/provider_order.py",
+    "src/subllm/proxy.py",
+    "tests/test_policy_config.py",
+    "tests/test_provider_order.py",
+    "tests/test_proxy.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

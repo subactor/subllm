@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -145,13 +146,21 @@ def normalize_timeout_key_part(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", value.strip()).strip("_").upper()
 
 
+def _policy_environment(environ: Mapping[str, str] | None) -> Mapping[str, str]:
+    """Read non-secret policy settings without triggering remote Lockerless key leases."""
+    from .credential_env import merged_environment
+
+    environment = os.environ if environ is None else environ
+    if environment.get("SUBLLM_CREDENTIAL_SOURCE", "process").strip() == "lockerless":
+        return environment
+    return merged_environment(environ=environ)
+
+
 def resolve_attempt_timeout(
     provider: str, model: str, *, environ: Mapping[str, str] | None = None, default: float = 30.0, input_chars: int = 0
 ) -> float:
     """Resolve attempt timeout for a specific provider and model."""
-    from .credential_env import merged_environment
-
-    env = merged_environment(environ=environ)
+    env = _policy_environment(environ)
     norm_provider, norm_model = normalize_timeout_key_part(provider), normalize_timeout_key_part(model)
     candidates: list[str] = []
     if norm_provider and norm_model:
@@ -194,9 +203,7 @@ def _env_uncredited_cooldown(environment: Mapping[str, str], default: float) -> 
 def _execution_with_environment(
     execution: ExecutionPolicyConfig, environ: Mapping[str, str] | None
 ) -> ExecutionPolicyConfig:
-    from .credential_env import merged_environment
-
-    environment = merged_environment(environ=environ)
+    environment = _policy_environment(environ)
     attempt_timeout = execution.attempt_timeout_seconds
     for key in (SUBLLM_ATTEMPT_TIMEOUT_SECONDS, "SUBLLM_TIMEOUT_SECONDS", "SUBLLM_TIMEOUT_DEFAULT"):
         if key in environment:
