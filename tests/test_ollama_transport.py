@@ -10,7 +10,7 @@ from subllm import MODELS, PROVIDERS, resolve
 
 
 @pytest.mark.parametrize('model', [
-    'qwen3-coder:30b', 'qwen2.5:1.5b', 'qwen2.5', 'qwen2.5-coder',
+    'qwen3.5:4b', 'qwen2.5:1.5b', 'qwen2.5', 'qwen2.5-coder',
 ])
 def test_ollama_catalog_matches_its_openai_endpoint(model):
     provider = PROVIDERS['ollama']
@@ -66,7 +66,7 @@ def test_real_litellm_uses_openai_endpoint_and_preserves_wire_identity(monkeypat
         assert result.choices[0].message.content == 'fixture'
         assert seen == [('/v1/chat/completions', route.wire_model)]
         assert route.provider == 'ollama'
-        assert route.model == 'qwen3-coder:30b'
+        assert route.model == 'qwen3.5:4b'
     finally:
         server.shutdown()
         server.server_close()

@@ -60,7 +60,7 @@ def _policy_file(
     cursor_model: str = "gpt-5.6-sol",
     ollama_enabled: bool = True,
     ollama_priority: int = 25,
-    ollama_model: str = "qwen3-coder:30b",
+    ollama_model: str = "qwen3.5:4b",
     openrouter_enabled: bool = True,
     openrouter_priority: int = 30,
     openrouter_model: str = "glm-5.3-flash",
@@ -269,7 +269,7 @@ def test_repository_policy_file_is_discovered() -> None:
     assert policy.providers["claude"].default_model == "claude-opus-5"
     assert policy.providers["cursor"].priority == 20
     assert policy.providers["cursor"].default_model == "gpt-5.6-sol"
-    assert policy.providers["ollama"].default_model == "qwen3-coder:30b"
+    assert policy.providers["ollama"].default_model == "qwen3.5:4b"
     assert policy.providers["openrouter"].priority == 30
     assert policy.providers["openrouter"].default_model == "glm-5.3-flash"
     assert policy.execution.failover_enabled is True
@@ -299,7 +299,7 @@ def test_builtin_policy_matches_repository_zai_glm54_default(tmp_path: Path) -> 
     assert policy.providers["claude"].default_model == "claude-opus-5"
     assert policy.providers["cursor"].priority == 20
     assert policy.providers["cursor"].default_model == "gpt-5.6-sol"
-    assert policy.providers["ollama"].default_model == "qwen3-coder:30b"
+    assert policy.providers["ollama"].default_model == "qwen3.5:4b"
     assert policy.providers["openrouter"].priority == 30
     assert policy.applications["todo2code"].url == "https://github.com/autogrammar/todo2code"
     assert policy.applications["twinstudio"].name == "TwinStudio"
@@ -568,7 +568,7 @@ def test_resolve_attempt_timeout_hierarchy() -> None:
     from subllm import normalize_timeout_key_part, resolve_attempt_timeout
 
     assert normalize_timeout_key_part("gemini-3.8-flash") == "GEMINI_3_8_FLASH"
-    assert normalize_timeout_key_part("qwen3-coder:30b") == "QWEN3_CODER_30B"
+    assert normalize_timeout_key_part("qwen3.5:4b") == "QWEN3_5_4B"
 
     # Default fallback
     assert resolve_attempt_timeout("agy", "gemini-3.8-flash", environ={}, default=25.0) == 25.0

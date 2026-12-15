@@ -57,6 +57,8 @@ _EXPORT_MODULES = {
     'decisions': (
         'DECISION_MODELS',
         'DEFAULT_DECISION_MODEL',
+        'DEFAULT_OMNI_DECISION_MODEL',
+        'ROLLBACK_DECISION_MODEL',
         'DecisionError',
         'decide',
         'decide_legacy',
@@ -196,6 +198,8 @@ __all__ = [
     "CredentialFileError",
     "DECISION_MODELS",
     "DEFAULT_DECISION_MODEL",
+    "DEFAULT_OMNI_DECISION_MODEL",
+    "ROLLBACK_DECISION_MODEL",
     "DecisionError",
     "decide",
     "decide_legacy",

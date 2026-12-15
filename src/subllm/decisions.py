@@ -27,20 +27,27 @@ from .interaction_context import begin_attempt, finish_attempt
 from .usage import identifier, record_attempt
 
 _MAX_REQUEST = 262144
+_MAX_MULTIMODAL_REQUEST = 4 * 1024 * 1024
 _MAX_RESPONSE = 1048576
 
 # Locally served Liquid AI decision models. The set is intentionally exhaustive:
 # an unlisted name must fail closed instead of reaching a chat or remote provider.
-DEFAULT_DECISION_MODEL = "d1:3b"
-DECISION_MODELS = frozenset({"d1:3b", "d1-ultra"})
+DEFAULT_DECISION_MODEL = "d1:2b"
+DEFAULT_OMNI_DECISION_MODEL = "d1-omni:2b"
+ROLLBACK_DECISION_MODEL = "d1:3b"
+DECISION_MODELS = frozenset({"d1:2b", "d1-omni:2b", "d1:3b", "d1-ultra"})
 _BARE_DECISION_ALIASES = frozenset({"d1", "d1:latest"})
+_OMNI_DECISION_ALIASES = frozenset({"d1-omni", "d1-omni:latest"})
 
 
-def resolve_decision_model(model=None):
+def resolve_decision_model(model=None, *, has_audio=False):
     """Return the reported local decision model name, or raise without inference."""
-    requested = (model or os.environ.get("SUBLLM_DECISION_MODEL") or DEFAULT_DECISION_MODEL).strip()
+    fallback_default = DEFAULT_OMNI_DECISION_MODEL if has_audio else DEFAULT_DECISION_MODEL
+    requested = (model or os.environ.get("SUBLLM_DECISION_MODEL") or fallback_default).strip()
     if requested in _BARE_DECISION_ALIASES:
         return DEFAULT_DECISION_MODEL
+    if requested in _OMNI_DECISION_ALIASES:
+        return DEFAULT_OMNI_DECISION_MODEL
     if requested not in DECISION_MODELS:
         raise ValueError(
             "Offline decisions require a served local decision model; "
@@ -208,28 +215,52 @@ def _post(url, body, timeout):
         raise DecisionError("Invalid native decision JSON") from None
 
 
+def _validate_media_list(items, label):
+    if items is None:
+        return None
+    if isinstance(items, (str, bytes)) or not isinstance(items, (list, tuple)):
+        raise ValueError(f"Decision {label} must be a list of media URIs")
+    validated = []
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"Decision {label} items must be non-empty strings")
+        validated.append(item)
+    return validated or None
+
+
 def decide(state, questions, *, model=None, base_url=None, timeout_seconds=120.0,
-           keep_alive=90, application="subllm", function="decision-routing", request_id=None):
+           keep_alive=90, application="subllm", function="decision-routing", request_id=None,
+           images=None, files=None):
     """Return validated native answers; failures raise without alternate inference.
 
-    The default120second socket timeout includes cold loading; a bounded90second
+    The default 120-second socket timeout includes cold loading; a bounded 90-second
     keep-alive amortizes subsequent calls. Neither value is a latency guarantee.
     Request/response capture uses the existing private archive and usage journal.
     """
-    model = resolve_decision_model(model)
+    validated_images = _validate_media_list(images, "images")
+    validated_files = _validate_media_list(files, "files")
+    model = resolve_decision_model(model, has_audio=bool(validated_files))
     url = _local_url(base_url or os.environ.get("SUBLLM_DECISION_BASE_URL") or "http://127.0.0.1:11434")
     if (type(timeout_seconds) not in (int, float) or not 0 < timeout_seconds <= 300
             or not math.isfinite(timeout_seconds) or type(keep_alive) is not int or not 0 <= keep_alive <= 300):
         raise ValueError("Invalid bounded decision timeout or keep-alive")
-    if not isinstance(state, (str, dict, list)):
+    if state is None:
+        if not (validated_images or validated_files):
+            raise ValueError("Decision state must be text, a JSON object or an array")
+    elif not isinstance(state, (str, dict, list)):
         raise ValueError("Decision state must be text, a JSON object or an array")
     _validate_questions(questions)
     request_id = request_id or uuid.uuid4().hex
     if any(not isinstance(value, str) or identifier(value) != value for value in (request_id, application, function)):
         raise ValueError("Invalid decision usage identity")
     payload = {"model": model, "state": state, "questions": questions, "keep_alive": keep_alive}
+    if validated_images:
+        payload["images"] = validated_images
+    if validated_files:
+        payload["files"] = validated_files
     body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    if len(body) > _MAX_REQUEST:
+    max_request = _MAX_MULTIMODAL_REQUEST if (validated_images or validated_files) else _MAX_REQUEST
+    if len(body) > max_request:
         raise ValueError("Native decision request exceeds its size bound")
     route = SimpleNamespace(application=application, function=function, provider="ollama", wire_model=model,
                             model_parameters={})
@@ -307,8 +338,12 @@ def decide_legacy(payload, *, application="subllm", function="decision-routing",
             or any(not isinstance(q, Mapping) or not _text(q.get("id"), 128)
                    or q.get("type") not in ("choice", "noul", "score") for q in payload["questions"])):
         raise ValueError("Legacy decisions require valid named typed questions")
-    data = decide(payload.get("state", {}), _build_ollama_d1_questions(payload),
-                  model=payload.get("model") or None, application=application, function=function, **kwargs)
+    images = payload.get("images")
+    files = payload.get("files")
+    state = payload.get("state") if ("state" in payload or images or files) else {}
+    data = decide(state, _build_ollama_d1_questions(payload),
+                  model=payload.get("model") or None, application=application, function=function,
+                  images=images, files=files, **kwargs)
     parsed = _normalize_ollama_d1_response(data, payload)
     # The native score uses zero-based levels; consumers can use other numeric
     # labels. Their probabilities bind to those exact labels, not native indices.

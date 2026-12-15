@@ -30,7 +30,7 @@ max_attempts = 6
 #   CURSOR_API_KEY     → cursor (cursor-sdk)     → gpt-5.6-sol
 #   OPENROUTER_API_KEY → openrouter             → role-specific GLM 5.3 fallbacks
 #   (no key)           → minis (custom, tunnel) → qwen3:8b
-#   OLLAMA_API_KEY     → ollama                 → qwen3-coder:30b
+#   OLLAMA_API_KEY     → ollama                 → qwen3.5:4b
 # Direct-provider model IDs are not inferred to be OpenRouter wire IDs.
 [providers.zai]
 enabled = true
@@ -74,7 +74,7 @@ default_model = "glm-5.3-flash"
 [providers.ollama]
 enabled = true
 priority = 210
-default_model = "qwen3-coder:30b"
+default_model = "qwen3.5:4b"
 
 # Ollama on the LAN host minis (16 GB). Remote endpoints must be HTTPS, so it
 # is reached through the loopback SSH tunnel kept up on the proxy host by the

@@ -89,7 +89,7 @@ _DEFAULTS = MappingProxyType(
         "codex": ProviderPolicyConfig(enabled=True, priority=15, default_model="gpt-5.6-sol"),
         "claude": ProviderPolicyConfig(enabled=True, priority=18, default_model="claude-opus-5"),
         "cursor": ProviderPolicyConfig(enabled=True, priority=20, default_model="gpt-5.6-sol"),
-        "ollama": ProviderPolicyConfig(enabled=True, priority=25, default_model="qwen3-coder:30b"),
+        "ollama": ProviderPolicyConfig(enabled=True, priority=25, default_model="qwen3.5:4b"),
         "openrouter": ProviderPolicyConfig(enabled=True, priority=30, default_model="glm-5.3-flash"),
     }
 )

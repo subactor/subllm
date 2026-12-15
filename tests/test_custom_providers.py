@@ -77,7 +77,7 @@ def _base_policy_lines() -> list[str]:
         "[providers.ollama]",
         "enabled = true",
         "priority = 25",
-        'default_model = "qwen3-coder:30b"',
+        'default_model = "qwen3.5:4b"',
         "",
         "[providers.openrouter]",
         "enabled = true",
@@ -106,7 +106,7 @@ def test_custom_provider_valid_loading(tmp_path: Path):
         "",
         "[custom_providers.vllm-local]",
         'api_base = "http://127.0.0.1:8000/v1"',
-        'api_key_env = "VLLM_API_KEY"',
+        'api_key_env = "VLLM_KEY"',
         'default_model = "meta-llama/Llama-3.3-70B-Instruct"',
         'models = ["meta-llama/Llama-3.3-70B-Instruct", "mistralai/Mistral-Small-24B-Instruct-2501"]',
         "priority = 40",
@@ -130,7 +130,7 @@ def test_custom_provider_valid_loading(tmp_path: Path):
     vllm = config.custom_providers["vllm-local"]
     assert vllm.id == "vllm-local"
     assert vllm.api_base == "http://127.0.0.1:8000/v1"
-    assert vllm.api_key_env == "VLLM_API_KEY"
+    assert vllm.api_key_env == "VLLM_KEY"
     assert vllm.default_model == "meta-llama/Llama-3.3-70B-Instruct"
     assert "mistralai/Mistral-Small-24B-Instruct-2501" in vllm.models
     assert vllm.priority == 40
@@ -246,7 +246,7 @@ def test_custom_provider_route_resolution_and_fallback(tmp_path: Path):
         "",
         "[custom_providers.vllm-local]",
         'api_base = "http://localhost:8000/v1"',
-        'api_key_env = "VLLM_API_KEY"',
+        'api_key_env = "VLLM_KEY"',
         'default_model = "custom-llama"',
         "priority = 35",  # after openrouter (30)
         "enabled = true",
@@ -266,15 +266,15 @@ def test_custom_provider_route_resolution_and_fallback(tmp_path: Path):
         assert custom_route.api_base == "http://localhost:8000/v1"
         assert custom_route.transport == "openai-compatible"
 
-        # Resolve with VLLM_API_KEY
+        # Resolve with VLLM_KEY
         resolved = resolve(
             "validator-agent",
             "patch-review",
             provider="vllm-local",
-            environ={"VLLM_API_KEY": "test-key-123"},
+            environ={"VLLM_KEY": "test-key"},
         )
         assert resolved.provider == "vllm-local"
-        assert resolved.api_key == "test-key-123"
+        assert resolved.api_key == "test-key"
         assert resolved.model == "custom-llama"
     finally:
         os.environ.pop("SUBLLM_POLICY_FILE", None)
@@ -328,7 +328,7 @@ def test_openai_worker_request_validation_with_custom_provider(tmp_path: Path):
         "provider": "custom-llm",
         "api_base": "https://custom.endpoint.com/v1",
         "wire_model": "custom-model-v1",
-        "api_key": "valid-custom-key-123",
+        "api_key": "fixture-key",
         "messages": [{"role": "user", "content": "hello"}],
         "model_parameters": {},
         "request_fields": {"user": "test-user"},
