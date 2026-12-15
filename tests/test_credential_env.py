@@ -21,6 +21,8 @@ from subllm import (
     resolve,
 )
 from subllm.credential_env import (
+    DEFAULT_LOCKERLESS_HTTP_TIMEOUT,
+    _lockerless_http_timeout,
     clear_lockerless_cache,
     load_lockerless_environment,
     merged_environment,
@@ -600,3 +602,32 @@ def test_lockerless_source_fails_closed_on_config_and_transport_errors(tmp_path:
                     "SUBLLM_LOCKERLESS_TOKEN": "test-token",
                 }
             )
+
+
+def test_lockerless_http_timeout_defaults_and_validates() -> None:
+    assert _lockerless_http_timeout({}) == DEFAULT_LOCKERLESS_HTTP_TIMEOUT
+    assert _lockerless_http_timeout({"SUBLLM_LOCKERLESS_HTTP_TIMEOUT": "45"}) == 45.0
+    for bad in ("0", "-1", "abc", "inf", "nan"):
+        with pytest.raises(CredentialFileError):
+            _lockerless_http_timeout({"SUBLLM_LOCKERLESS_HTTP_TIMEOUT": bad})
+
+
+def test_lockerless_request_uses_the_configured_timeout(monkeypatch) -> None:
+    clear_lockerless_cache()
+    seen: list[float] = []
+
+    def fake_request(opener, base_url, token, method, path, payload=None, timeout=None):
+        seen.append(timeout)
+        return {"ok": True, "secrets": [], "granted": []}
+
+    from subllm import credential_env
+
+    monkeypatch.setattr(credential_env, "_lockerless_request_json", fake_request)
+    load_lockerless_environment(
+        environ={
+            "SUBLLM_LOCKERLESS_BASE_URL": "https://lockerless.test",
+            "SUBLLM_LOCKERLESS_TOKEN": "test-lockerless-bearer-value",
+            "SUBLLM_LOCKERLESS_HTTP_TIMEOUT": "45",
+        }
+    )
+    assert seen == [45.0]

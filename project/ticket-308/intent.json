@@ -1,0 +1,25 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-308",
+  "summary": "Make the Lockerless API timeout configurable and raise its default in SubLLM credential lease",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-308/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/credential_env.py",
+    "tests/test_credential_env.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

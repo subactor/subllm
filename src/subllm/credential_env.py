@@ -23,10 +23,12 @@ SUBLLM_LOCKERLESS_CREDENTIALS_FILE = "SUBLLM_LOCKERLESS_CREDENTIALS_FILE"
 SUBLLM_LOCKERLESS_BASE_URL = "SUBLLM_LOCKERLESS_BASE_URL"
 SUBLLM_LOCKERLESS_LEASE_TTL = "SUBLLM_LOCKERLESS_LEASE_TTL"
 SUBLLM_LOCKERLESS_PURPOSE = "SUBLLM_LOCKERLESS_PURPOSE"
+SUBLLM_LOCKERLESS_HTTP_TIMEOUT = "SUBLLM_LOCKERLESS_HTTP_TIMEOUT"
 
 DEFAULT_LOCKERLESS_BASE_URL = "https://lockerless.com"
 DEFAULT_LOCKERLESS_LEASE_TTL = 60
 DEFAULT_LOCKERLESS_PURPOSE = "subllm-provider-routing"
+DEFAULT_LOCKERLESS_HTTP_TIMEOUT = 30.0
 
 POLICY_ENV_NAMES = (
     SUBLLM_PROVIDER_ORDER,
@@ -36,6 +38,7 @@ POLICY_ENV_NAMES = (
     "SUBLLM_LOCKERLESS_TOKEN",
     SUBLLM_LOCKERLESS_LEASE_TTL,
     SUBLLM_LOCKERLESS_PURPOSE,
+    SUBLLM_LOCKERLESS_HTTP_TIMEOUT,
     "SUBLLM_POSTGRES_DSN",
     "SUBLLM_DATABASE_URL",
     "SUBLLM_GATEWAY_DATABASE_URL",
@@ -306,6 +309,22 @@ def _lockerless_config(environ: Mapping[str, str]) -> tuple[str, str, int, str]:
     return base_url, token, ttl, purpose
 
 
+def _lockerless_http_timeout(environ: Mapping[str, str]) -> float:
+    """Seconds allowed for one Lockerless API call; the lease fetch can exceed a few seconds."""
+    raw = environ.get(SUBLLM_LOCKERLESS_HTTP_TIMEOUT, "").strip()
+    if not raw:
+        return DEFAULT_LOCKERLESS_HTTP_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise CredentialFileError(
+            f"{SUBLLM_LOCKERLESS_HTTP_TIMEOUT} must be a positive number of seconds"
+        ) from exc
+    if not value > 0 or value != value or value == float("inf"):
+        raise CredentialFileError(f"{SUBLLM_LOCKERLESS_HTTP_TIMEOUT} must be a positive number of seconds")
+    return value
+
+
 def _lockerless_request_json(
     opener: urllib.request.OpenerDirector,
     base_url: str,
@@ -313,6 +332,7 @@ def _lockerless_request_json(
     method: str,
     path: str,
     payload: Mapping[str, object] | None = None,
+    timeout: float = DEFAULT_LOCKERLESS_HTTP_TIMEOUT,
 ) -> dict[str, object]:
     """Execute one authenticated Lockerless API call and decode a JSON object or fail closed."""
     headers = {
@@ -325,7 +345,7 @@ def _lockerless_request_json(
         data = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(f"{base_url}{path}", data=data, method=method, headers=headers)
     try:
-        with opener.open(request, timeout=5.0) as response:
+        with opener.open(request, timeout=timeout) as response:
             status = getattr(response, "status", 200)
             body = response.read().decode("utf-8")
     except CredentialFileError:
@@ -354,6 +374,7 @@ def load_lockerless_environment(
     """Lease configured LLM provider API keys from Lockerless, caching until shortly before expiry."""
     environment = os.environ if environ is None else environ
     base_url, token, ttl, purpose = _lockerless_config(environment)
+    http_timeout = _lockerless_http_timeout(environment)
     token_digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
     cache_key = (base_url, token_digest, ttl, purpose)
     current_time = time.monotonic() if now is None else now
@@ -366,7 +387,9 @@ def load_lockerless_environment(
                 return dict(values)
 
     opener = urllib.request.build_opener(_NoRedirect())
-    inventory = _lockerless_request_json(opener, base_url, token, "GET", "/api/v1/secrets")
+    inventory = _lockerless_request_json(
+        opener, base_url, token, "GET", "/api/v1/secrets", timeout=http_timeout
+    )
     if inventory.get("ok") is not True:
         raise CredentialFileError("lockerless secret inventory did not succeed")
 
@@ -406,6 +429,7 @@ def load_lockerless_environment(
                 "purpose": purpose,
                 "ttl": ttl,
             },
+            timeout=http_timeout,
         )
         if lease_data.get("ok") is not True:
             raise CredentialFileError(f"lockerless lease failed for {secret_name}")
