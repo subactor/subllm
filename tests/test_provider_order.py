@@ -160,4 +160,3 @@ def test_explicit_provider_order_skips_lockerless_lease(monkeypatch) -> None:
         "SUBLLM_CREDENTIAL_SOURCE": "lockerless",
         SUBLLM_PROVIDER_ORDER: "zai,ollama",
     }) == ("zai", "ollama")
-

@@ -747,5 +747,3 @@ def test_policy_reads_do_not_invoke_lockerless_when_lockerless_source_enabled(mo
     cfg = load_policy_config(environ=env)
     assert cfg.execution.execution_mode == "local_only"
     assert resolve_attempt_timeout("ollama", "d1:3b", environ=env) == 42.0
-
-

@@ -1297,4 +1297,3 @@ def test_proxy_returns_503_json_when_credential_source_unavailable(proxy_server,
     assert status == 503
     assert body["error"]["code"] == "CREDENTIAL_SOURCE_UNAVAILABLE"
     assert "timed out" in body["error"]["message"]
-
