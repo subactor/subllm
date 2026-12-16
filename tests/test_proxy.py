@@ -1313,7 +1313,9 @@ def test_proxy_returns_503_json_when_credential_source_unavailable(proxy_server,
     assert "timed out" in body["error"]["message"]
 
 
-@pytest.mark.parametrize("path", ["/v1/decide", "/v1/system-one/decide", "/v1/systemone", "/v1/decide/warmup", "/api/chat"])
+@pytest.mark.parametrize("path", [
+    "/v1/decide", "/v1/system-one/decide", "/v1/systemone", "/v1/decide/warmup", "/api/chat",
+])
 def test_retired_d1_is_refused_before_any_upstream_call(proxy_server, monkeypatch, path):
     base_url, _ = proxy_server
     monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *_: pytest.fail("unexpected discovery"))
