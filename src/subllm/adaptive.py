@@ -160,6 +160,36 @@ def _recovered_timeouts(eligible, attempted, observed, execution, environ):
     return [r for r in waiting if r.provider in recovered]
 
 
+def _recheckable_text(eligible, observed, execution, environ):
+    """A bad answer can be specific to the previous prompt. Require a clean account."""
+    cutoff = time.time() - execution.cooldown_seconds
+    waiting = [
+        r for r in eligible
+        if (failure := observed.get((r.provider, r.model))) is not None
+        and failure[0] == "invalid_response" and failure[2] <= cutoff
+    ]
+    if not waiting:
+        return []
+    healthy = {
+        receipt.provider for receipt in provider_health(environ=environ)
+        if receipt.status == "healthy" and not receipt.reason and receipt.consecutive_failures == 0
+    }
+    return [r for r in waiting if r.provider in healthy]
+
+
+def _claim_text_recheck(config, route, observed_at):
+    """Only one caller may reuse this exact failure. Keep the original expiry on crash."""
+    try:
+        with _connect(config) as db:
+            return db.execute(
+                "UPDATE availability SET status='invalid_response_retried' "
+                "WHERE provider=? AND model=? AND format='text' AND status='invalid_response' AND observed=?",
+                (route.provider, route.model, observed_at),
+            ).rowcount == 1
+    except (OSError, sqlite3.Error):
+        return False
+
+
 def _claim_sweep(config, fmt):
     try:
         with _connect(config) as db:
@@ -261,6 +291,12 @@ def execute(
         candidates = list(order_with_last_resort(tuple(candidates), environ=environ))
         if not candidates and execution.failover_enabled:
             candidates = _recovered_timeouts(eligible, attempted, observed, execution, environ)
+        recheck = (
+            not candidates and not attempted and execution.failover_enabled and fmt == "text"
+            and all(isinstance(m.get("content"), str) for m in messages)
+        )
+        if recheck:
+            candidates = _recheckable_text(eligible, observed, execution, environ)
 
         def rank(r, observed=observed):
             status = observed.get((r.provider, r.model))
@@ -276,6 +312,12 @@ def execute(
         if not candidates or remaining <= 0:
             break
         route = candidates[0]
+        if recheck:
+            if not _claim_text_recheck(config, route, observed[(route.provider, route.model)][2]):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
         attempted.add((route.provider, route.model))
         started = time.monotonic()
         try:
@@ -304,6 +346,8 @@ def execute(
             if kind != "quality_rejected":
                 # Another model on this account may have its own provider timeout.
                 status = "model_timeout" if kind == "timeout" and not provider_level else kind
+                if recheck and kind == "invalid_response":
+                    status = "invalid_response_retried"
                 _save(config, route, fmt, status, duration)
             attempts.append(CompletionAttempt(route.provider, route.wire_model, kind, round(duration * 1000)))
             if provider_level:

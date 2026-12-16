@@ -366,3 +366,110 @@ def test_disabled_failover_does_not_consider_recovery(config, monkeypatch):
     monkeypatch.setattr(policy_config, "load_policy_config", lambda **kw: disabled)
     with pytest.raises(CompletionError):
         run(config, "external/pro", lambda *a, **k: pytest.fail("failover disabled"), [candidate])
+
+
+def _invalid_text(config, candidate, *, age=260, fmt="text", healthy=True):
+    from subllm.policy_config import load_policy_config
+
+    if healthy:
+        adaptive.record_success(candidate.provider, latency_seconds=1, policy=load_policy_config().execution)
+    adaptive._save(config, candidate, fmt, "invalid_response", 25)
+    with sqlite3.connect(config["state"]) as db:
+        db.execute("UPDATE availability SET observed=observed-? WHERE provider=?", (age, candidate.provider))
+
+
+def test_last_healthy_text_route_can_serve_an_unrelated_request(config):
+    refused, candidate = route("a", "pro-a"), route("b", "pro-b", 2)
+    _record_timeout(config, refused, reason="http_403", observed="http_403")
+    _invalid_text(config, candidate)
+    calls = []
+
+    def invoke(r, messages, **opts):
+        calls.append((r.provider, messages[0]["content"]))
+        assert 0 < opts["timeout_seconds"] <= 30
+        return CompletionResponse("valid", r.provider, r.model)
+
+    assert run(config, "external/pro", invoke, [refused, candidate]).content == "valid"
+    assert calls == [("b", "private task")]
+    records = adaptive._observations(config, "text")
+    assert records[("a", "pro-a")][0] == "http_403"
+    assert records[("b", "pro-b")][0] == "ok"
+
+
+@pytest.mark.parametrize("changes", [
+    {"age": 1}, {"healthy": False}, {"fmt": "json_object"}, {"fmt": "json_schema"},
+])
+def test_invalid_text_recovery_requires_cooldown_health_and_plain_text(config, changes):
+    candidate = route("a", "pro-a")
+    _invalid_text(config, candidate, **changes)
+    fmt = {"type": changes["fmt"]} if "fmt" in changes else None
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("unexpected request"),
+            [candidate], response_format=fmt)
+
+
+def test_invalid_text_does_not_displace_an_ordinary_route_or_change_class(config):
+    candidate, other = route("a", "pro-a"), route("b", "pro-b", 2)
+    _invalid_text(config, candidate)
+    result = run(config, "external/pro", lambda r, *a, **k: CompletionResponse("ok", r.provider, r.model),
+                 [candidate, other])
+    assert result.provider == "b"
+    assert adaptive._observations(config, "text")[("a", "pro-a")][0] == "invalid_response"
+    small = route("c", "small")
+    _invalid_text(config, small)
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("lower class"), [small])
+
+
+def test_invalid_text_has_one_shared_recheck_and_rejects_bad_reply(config):
+    candidate = route("a", "pro-a")
+    _invalid_text(config, candidate)
+    calls = []
+
+    def invoke(r, *args, **kwargs):
+        calls.append(r.model)
+        return CompletionResponse("  ", r.provider, r.model)
+
+    def serve(_):
+        with pytest.raises(CompletionError):
+            run(config, "external/pro", invoke, [candidate, candidate])
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(serve, range(6)))
+    assert calls == ["pro-a"]
+    with sqlite3.connect(config["state"]) as db:
+        db.execute("UPDATE availability SET observed=observed-260")
+    serve(0)
+    assert calls == ["pro-a"]
+
+
+def test_text_recheck_cannot_claim_a_newer_observation(config):
+    candidate = route("a", "pro-a")
+    _invalid_text(config, candidate)
+    timestamp = adaptive._observations(config, "text")[("a", "pro-a")][2]
+    adaptive._save(config, candidate, "text", "invalid_response", 1)
+    assert not adaptive._claim_text_recheck(config, candidate, timestamp)
+    latest = adaptive._observations(config, "text")[("a", "pro-a")]
+    assert latest[0] == "invalid_response" and latest[2] > timestamp
+
+
+@pytest.mark.parametrize("reason", ["http_401", "http_402", "http_403", "http_429", "timeout"])
+def test_text_recheck_requires_a_clean_provider_record(config, reason):
+    candidate = route("a", "pro-a")
+    _record_timeout(config, candidate, age=120, reason=reason, observed="invalid_response")
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("unhealthy"), [candidate])
+
+
+def test_text_recheck_requires_enabled_failover(config, monkeypatch):
+    from dataclasses import replace
+
+    from subllm import policy_config
+
+    candidate = route("a", "pro-a")
+    _invalid_text(config, candidate)
+    policy = policy_config.load_policy_config()
+    disabled = replace(policy, execution=replace(policy.execution, failover_enabled=False))
+    monkeypatch.setattr(policy_config, "load_policy_config", lambda **kw: disabled)
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("disabled"), [candidate])
