@@ -22,7 +22,7 @@ def questions():
 
 
 def reply():
-    return {"model": "d1:3b", "usage": {"input_tokens": 12, "output_tokens": 0}, "answers": {
+    return {"model": "d1:2b", "usage": {"input_tokens": 12, "output_tokens": 0}, "answers": {
         "route": {"type": "choice", "choice": "read", "probabilities": {"read": 0.9, "write": 0.1}},
         "allowed": {"type": "noul", "noul": 0.1},
         "risk": {"type": "score", "score": 0.3, "probabilities": {"0": 0.8, "1": 0.1, "2": 0.1}},
@@ -64,11 +64,11 @@ def test_real_http_native_contract_ignores_proxy_environment(native_server, monk
                     application="willmux", function="decision-routing", request_id="native-case")
     assert result == reply()
     assert native_server.requests == [("/v1/systemone", {
-        "model": "d1:3b", "state": {"query": "PRIVATE STATUS REQUEST"}, "questions": questions(), "keep_alive": 90})]
+        "model": "d1:2b", "state": {"query": "PRIVATE STATUS REQUEST"}, "questions": questions(), "keep_alive": 90})]
     row = query_usage({"limit": 1})["attempts"][0]
     assert row["request_id"] != "native-case" and row["application"] == "willmux"
     assert row["function"] == "decision-routing"
-    assert row["provider"] == "ollama" and row["model"] == "d1:3b"
+    assert row["provider"] == "ollama" and row["model"] == "d1:2b"
     assert row["input_tokens"] == 12 and row["output_tokens"] == 0
 
 
@@ -88,7 +88,7 @@ def test_model_is_not_aliased_or_routed_to_other_inference(model, native_server)
     assert not native_server.requests
 
 
-@pytest.mark.parametrize("model", ["d1-ultra", "d1:3b"])
+@pytest.mark.parametrize("model", ["d1-ultra", "d1:3b", "d1:2b", "d1-omni:2b"])
 def test_served_local_decision_models_are_accepted_unaliased(model, native_server):
     native_server.reply = {"model": model, "usage": {"input_tokens": 5, "output_tokens": 0},
                            "answers": {"q": {"type": "noul", "noul": 0.93}}}
@@ -101,7 +101,7 @@ def test_served_local_decision_models_are_accepted_unaliased(model, native_serve
 def test_environment_config_uses_exact_local_origin_and_normalizes_only_d1_alias(native_server, monkeypatch):
     monkeypatch.setenv("SUBLLM_DECISION_BASE_URL", native_server.base_url)
     monkeypatch.setenv("SUBLLM_DECISION_MODEL", "d1")
-    assert decide("state", questions())["model"] == "d1:3b"
+    assert decide("state", questions())["model"] == "d1:2b"
     assert len(native_server.requests) == 1
 
 
@@ -219,13 +219,27 @@ def test_legacy_nonnumeric_score_labels_preserve_finite_native_level(native_serv
 
 def test_d1_ultra_decision_model_resolution_and_exports(monkeypatch):
     import subllm
-    from subllm.decisions import DECISION_MODELS, DEFAULT_DECISION_MODEL, resolve_decision_model
+    from subllm.decisions import (
+        DECISION_MODELS,
+        DEFAULT_DECISION_MODEL,
+        DEFAULT_OMNI_DECISION_MODEL,
+        ROLLBACK_DECISION_MODEL,
+        resolve_decision_model,
+    )
 
+    assert DEFAULT_DECISION_MODEL == "d1:2b"
+    assert DEFAULT_OMNI_DECISION_MODEL == "d1-omni:2b"
+    assert ROLLBACK_DECISION_MODEL == "d1:3b"
     assert "d1-ultra" in DECISION_MODELS
     assert "d1:3b" in DECISION_MODELS
+    assert "d1:2b" in DECISION_MODELS
+    assert "d1-omni:2b" in DECISION_MODELS
     assert resolve_decision_model("d1-ultra") == "d1-ultra"
     assert resolve_decision_model("d1") == DEFAULT_DECISION_MODEL
     assert resolve_decision_model("d1:latest") == DEFAULT_DECISION_MODEL
+    assert resolve_decision_model("d1-omni") == DEFAULT_OMNI_DECISION_MODEL
+    assert resolve_decision_model("d1:3b") == "d1:3b"
+    assert resolve_decision_model(has_audio=True) == "d1-omni:2b"
 
     monkeypatch.setenv("SUBLLM_DECISION_MODEL", "d1-ultra")
     assert resolve_decision_model() == "d1-ultra"
@@ -267,15 +281,33 @@ READY = {"ready": {"type": "noul", "noul": 0.4}}
 
 
 def test_warmup_loads_decision_model_through_native_system_one(native_server):
-    # Ollama answers /api/generate for d1:3b with 400 "does not support generate".
+    # Ollama answers /api/generate for d1 models with 400 "does not support generate".
     from subllm.decisions import warmup
-    native_server.reply = {"model": "d1:3b", "answers": READY, "load_duration": 2_500_000_000}
+    native_server.reply = {"model": "d1:2b", "answers": READY, "load_duration": 2_500_000_000}
     result = warmup(base_url=native_server.base_url, keep_alive="5m")
     path, body = native_server.requests[-1]
-    assert path == "/v1/systemone" and body["model"] == "d1:3b" and body["keep_alive"] == 300
+    assert path == "/v1/systemone" and body["model"] == "d1:2b" and body["keep_alive"] == 300
     assert body["questions"]["ready"]["type"] == "noul" and set(body["questions"]["ready"]["criteria"]) == {
         "true", "false"}
     assert result["load_duration_ms"] == 2500 and result["provider"] == "ollama" and result["keep_alive"] == 300
+
+
+def test_decide_audio_uses_d1_omni_and_allows_null_state(native_server):
+    native_server.reply = {
+        "model": "d1-omni:2b",
+        "usage": {"input_tokens": 18, "output_tokens": 0},
+        "answers": {"cmd": {"type": "choice", "choice": "stop", "probabilities": {"stop": 0.95, "other": 0.05}}},
+    }
+    res = decide(
+        None,
+        {"cmd": {"type": "choice", "instructions": "Pick command", "criteria": {"stop": "Stop", "other": "Other"}}},
+        base_url=native_server.base_url,
+        files=["data:audio/wav;base64,UklGRg=="],
+    )
+    assert res["model"] == "d1-omni:2b"
+    assert native_server.requests[-1][1]["model"] == "d1-omni:2b"
+    assert native_server.requests[-1][1]["state"] is None
+    assert native_server.requests[-1][1]["files"] == ["data:audio/wav;base64,UklGRg=="]
 
 
 def test_warmup_without_load_duration_reports_none(native_server):

@@ -87,7 +87,7 @@ def test_native_decision_captures_exact_wire_body_and_preserves_zero_usage(captu
     from subllm.decisions import decide
 
     calls = []
-    native = {"model": "d1:3b", "usage": {"input_tokens": input_tokens, "output_tokens": 0},
+    native = {"model": "d1:2b", "usage": {"input_tokens": input_tokens, "output_tokens": 0},
               "answers": {"allowed": {"type": "noul", "noul": 0.05}}}
 
     def post(url, body, timeout):
@@ -120,7 +120,7 @@ def test_native_capture_failure_never_repeats_inference_or_claims_payload(captur
 
     def post(*args):
         calls.append(1)
-        return {"model": "d1:3b", "usage": {"input_tokens": 12, "output_tokens": 0},
+        return {"model": "d1:2b", "usage": {"input_tokens": 12, "output_tokens": 0},
                 "answers": {"allowed": {"type": "noul", "noul": 0.05}}}
 
     def broken(*args, **kwargs):

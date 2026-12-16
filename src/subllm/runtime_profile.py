@@ -168,7 +168,7 @@ def default_profile():
                 or "piper:default",
                 "parameters": {"engine": "piper", "format": "wav"},
             },
-            "decision": {"model": "d1:3b", "parameters": {}},
+            "decision": {"model": "d1:2b", "parameters": {}},
         },
     }
 

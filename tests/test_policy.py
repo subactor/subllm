@@ -152,7 +152,7 @@ def test_repository_defaults_bind_strategies_to_keys() -> None:
         "claude": "claude-opus-5",
         "cursor": "gpt-5.6-sol",
         "cursor-cli": "cursor-auto",
-        "ollama": "qwen3-coder:30b",
+        "ollama": "qwen3.5:4b",
         "openrouter": "glm-5.3-flash",
     }
     assert policy.custom_providers["minis"].api_base == "http://127.0.0.1:21434/v1"
@@ -181,7 +181,7 @@ def test_repository_defaults_bind_strategies_to_keys() -> None:
         ("gpt-5.6-sol", "cursor", "cursor/gpt-5.6-sol", "gpt-5.6-sol"),
         ("gpt-5.6-terra", "codex", "openai/gpt-5.6-terra", "gpt-5.6-terra"),
         ("gpt-5.6-luna", "codex", "openai/gpt-5.6-luna", "gpt-5.6-luna"),
-        ("qwen3-coder:30b", "ollama", "openai/qwen3-coder:30b", "qwen3-coder:30b"),
+        ("qwen3.5:4b", "ollama", "openai/qwen3.5:4b", "qwen3.5:4b"),
         ("grok-4.6", "cursor", "cursor/grok-4.6", "grok-4.6"),
         ("composer-2.5", "cursor", "cursor/composer-2.5", "composer-2.5"),
     ),
@@ -208,7 +208,7 @@ def test_direct_tier_models_do_not_invent_openrouter_aliases() -> None:
         "gpt-5.6-sol",
         "gpt-5.6-terra",
         "gpt-5.6-luna",
-        "qwen3-coder:30b",
+        "qwen3.5:4b",
         "grok-4.6",
         "composer-2.5",
     ):
@@ -303,7 +303,7 @@ def test_every_registered_route_prefers_its_declared_model_role(application: str
         routes = configured_routes(application, function)
         assert [(item.provider, item.model) for item in routes] == [
             ("minis", "qwen3:8b"),
-            ("ollama", "qwen3-coder:30b"),
+            ("ollama", "qwen3.5:4b"),
         ]
         return
     if policy.modality == "vision":
@@ -437,7 +437,7 @@ def test_autonom_routes_have_own_identity_and_local_only_candidates() -> None:
         routes = configured_routes("autonom", function)
         assert [(item.provider, item.model) for item in routes] == [
             ("minis", "qwen3:8b"),
-            ("ollama", "qwen3-coder:30b"),
+            ("ollama", "qwen3.5:4b"),
         ]
         assert all(
             item.application == "autonom"

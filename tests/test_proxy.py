@@ -631,6 +631,19 @@ def test_system_one_model_selection_prefers_d1_and_keeps_qwen_fallback(monkeypat
     monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: aliases_only)
     assert proxy._select_local_system_one_ollama_model("d1:3b") == "qwen3.5:0.8b"
 
+    d1_2b_and_3b = [
+        {"name": "d1:2b", "model": "d1:2b"},
+        {"name": "d1:3b", "model": "d1:3b"},
+        {"name": "d1-omni:2b", "model": "d1-omni:2b"},
+    ]
+    monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: d1_2b_and_3b)
+    assert proxy._select_local_system_one_ollama_model("d1") == "d1:2b"
+    assert proxy._select_local_system_one_ollama_model("d1-omni") == "d1-omni:2b"
+    assert proxy._select_local_system_one_ollama_model("d1:3b") == "d1:3b"
+
+    monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: [{"name": "d1:3b", "model": "d1:3b"}])
+    assert proxy._select_local_system_one_ollama_model("d1:2b") == "d1:3b"
+
 
 def test_ollama_d1_uses_native_system_one_contract_and_normalizes_answers(monkeypatch):
     request_payload = {
@@ -831,7 +844,7 @@ def test_proxy_system_one_retries_qwen_after_local_d1_failure(proxy_server, monk
 
     assert status == 200
     assert seen == ["d1:3b", "qwen3.5:0.8b"]
-    assert body["requested_model"] == "d1:3b"
+    assert body["requested_model"] == "d1:2b"
     assert body["model"] == "qwen3.5:0.8b"
     assert body["answers"]["operation"] == "op_0"
     assert identities == [{"application": "willmux", "function": "routing", "request_id": body["id"]}]

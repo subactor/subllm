@@ -124,7 +124,9 @@ SYSTEM_ONE_LOCAL_OLLAMA_MODELS: tuple[str, ...] = (
     "willman-eval:qwen3.5-4b",
     "qwen2.5:1.5b",
 )
-SYSTEM_ONE_DEFAULT_D1_MODEL = "d1:3b"
+SYSTEM_ONE_DEFAULT_D1_MODEL = "d1:2b"
+SYSTEM_ONE_OMNI_D1_MODEL = "d1-omni:2b"
+SYSTEM_ONE_FALLBACK_D1_MODELS = ("d1:2b", "d1:3b")
 
 _TICKET_PATTERN = re.compile(r"^(ticket-[A-Za-z0-9_.-]+)")
 
@@ -172,7 +174,7 @@ _SIZE_PREFERENCES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 
 def _is_d1(name: str) -> bool:
     n = name.strip().lower()
-    return n == "d1" or n.startswith("d1:")
+    return n in ("d1", "d1-omni") or n.startswith(("d1:", "d1-omni:"))
 
 
 def _installed_ollama_model_names(upstream_url: str) -> list[str]:
@@ -223,8 +225,15 @@ def _select_local_system_one_ollama_model(
     if exact is not None:
         return exact
     if not exclude_d1 and _is_d1(req):
-        d1_candidate = SYSTEM_ONE_DEFAULT_D1_MODEL if req.lower() == "d1" else req
-        if d1_candidate in installed_set:
+        req_low = req.lower()
+        if req_low in ("d1", "d1:latest"):
+            candidates = SYSTEM_ONE_FALLBACK_D1_MODELS
+        elif req_low in ("d1-omni", "d1-omni:latest"):
+            candidates = (SYSTEM_ONE_OMNI_D1_MODEL, *SYSTEM_ONE_FALLBACK_D1_MODELS)
+        else:
+            candidates = (req, *SYSTEM_ONE_FALLBACK_D1_MODELS)
+        d1_candidate = _first_installed(candidates, installed_set)
+        if d1_candidate is not None:
             return d1_candidate
         # If the requested d1 tag is unavailable, keep the pre-existing local
         # small-Qwen fallback before routing to the configured SubLLM provider.
@@ -1494,7 +1503,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             return
         warmup_ticket = LOCAL_ADMISSION.acquire(
             self.ollama_upstream,
-            str(result.get("model") or "d1:3b"),
+            str(result.get("model") or SYSTEM_ONE_DEFAULT_D1_MODEL),
             keep_alive=result.get("keep_alive"),
         )
         residency_state = LOCAL_ADMISSION.release(warmup_ticket)
@@ -1770,7 +1779,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._error(400, "INVALID_REQUEST", str(exc))
             return
-        clean_model, ticket = _extract_ticket(str(payload.get("model") or "d1:3b"), self.headers, payload)
+        default_model = SYSTEM_ONE_OMNI_D1_MODEL if payload.get("files") else SYSTEM_ONE_DEFAULT_D1_MODEL
+        clean_model, ticket = _extract_ticket(str(payload.get("model") or default_model), self.headers, payload)
         declared = self._decide_attribution()
         app, func = declared[0] or "subactor-proxy", declared[1] or "decide"
         req_id = f"sysone-{uuid.uuid4().hex[:12]}"

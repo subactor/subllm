@@ -366,13 +366,13 @@ _BASE_MODELS = MappingProxyType(
                 ),
             ),
         ),
-        "qwen3-coder:30b": ModelSpec(
-            id="qwen3-coder:30b",
+        "qwen3.5:4b": ModelSpec(
+            id="qwen3.5:4b",
             providers=_provider_models(
                 ollama=ProviderModelSpec(
                     # The provider exposes /v1, not the native /api/generate API.
-                    litellm_model="openai/qwen3-coder:30b",
-                    wire_model="qwen3-coder:30b",
+                    litellm_model="openai/qwen3.5:4b",
+                    wire_model="qwen3.5:4b",
                 ),
             ),
         ),
@@ -833,7 +833,7 @@ _DEFAULT = (
     RouteCandidate(provider="agy", model="gemini-3.6-flash", priority_offset=1),
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
-    RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
+    RouteCandidate(provider="ollama", model="qwen3.5:4b", priority_offset=1),
     RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash", priority_offset=2),
@@ -861,7 +861,7 @@ _REPAIR = (
     RouteCandidate(provider="agy", model="gemini-3.6-flash", priority_offset=1),
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
-    RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
+    RouteCandidate(provider="ollama", model="qwen3.5:4b", priority_offset=1),
     RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash", priority_offset=2),
@@ -880,7 +880,7 @@ _VALIDATOR = (
     RouteCandidate(provider="agy", model="gemini-3.6-flash", priority_offset=1),
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
-    RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
+    RouteCandidate(provider="ollama", model="qwen3.5:4b", priority_offset=1),
     RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash"),
@@ -898,7 +898,7 @@ _KORU_EXECUTOR = _KORU + (RouteCandidate(provider="codex-cli", model="gpt-6-luna
 _KORU_DSL = _BOUNDED + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),) + _KORU[len(_DEFAULT):]
 _HEYASA = _DEFAULT + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
 _SUPERVISOR_ASSESSMENT = _BOUNDED + (RouteCandidate(provider="codex-cli", model="gpt-6-luna"),)
-_AUTONOM_LOCAL = (RouteCandidate(provider="ollama", model="qwen3-coder:30b"),)
+_AUTONOM_LOCAL = (RouteCandidate(provider="ollama", model="qwen3.5:4b"),)
 
 _CODING = (
     # Explicit operator routing can select the CLI without changing API routes.
@@ -913,7 +913,7 @@ _CODING = (
     RouteCandidate(provider="agy", model="gemini-3.6-flash", priority_offset=1),
     RouteCandidate(provider="codex", model="gpt-6-luna"),
     RouteCandidate(provider="claude", model="claude-sonnet-5"),
-    RouteCandidate(provider="ollama", model="qwen3-coder:30b", priority_offset=1),
+    RouteCandidate(provider="ollama", model="qwen3.5:4b", priority_offset=1),
     RouteCandidate(provider="agy-cli", model="gemini-4-hydrogen-medium"),
     RouteCandidate(provider="claude-cli", model="claude-sonnet-5"),
     RouteCandidate(provider="openrouter", model="glm-5.3-flash", priority_offset=2),

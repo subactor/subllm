@@ -26,7 +26,7 @@ _DOCS: dict[str, tuple[str, str, str]] = {
     "claude": ("Anthropic API", "https://console.anthropic.com/settings/keys", "claude-sonnet-5"),
     "cursor": ("Cursor SDK", "https://cursor.com/dashboard", "gpt-5.6-sol, grok-4.6"),
     "ollama": ("Ollama (local or remote OpenAI-compatible server)", "any non-empty token; server at 127.0.0.1:11434",
-               "qwen3-coder:30b"),
+               "qwen3.5:4b"),
     "openrouter": ("OpenRouter", "https://openrouter.ai/keys", "glm-5.3-flash and route extras"),
 }
 _LOCAL_LOGINS = (

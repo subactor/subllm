@@ -1,0 +1,38 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-310",
+  "summary": "Support d1:2b and d1-omni:2b with d1:3b rollback and replace qwen3-coder:30b",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-310/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/__init__.py",
+    "src/subllm/credential_template.py",
+    "src/subllm/decisions.py",
+    "src/subllm/policy.py",
+    "src/subllm/policy_config_types.py",
+    "src/subllm/proxy.py",
+    "src/subllm/runtime_profile.py",
+    "subllm.toml",
+    "tests/test_custom_providers.py",
+    "tests/test_decisions.py",
+    "tests/test_ollama_transport.py",
+    "tests/test_policy.py",
+    "tests/test_policy_config.py",
+    "tests/test_proxy.py",
+    "tests/test_sdk_archive_link.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
