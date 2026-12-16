@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .client_types import CompletionAttempt, _RetryableAttemptError
 from .errors import PROVIDER_CHAIN_EXHAUSTED_CODE, CompletionError
-from .health import order_with_last_resort, record_failure, record_success
+from .health import order_with_last_resort, provider_health, record_failure, record_success
 
 LEVELS = {"any": 0, "fast": 1, "balanced": 2, "strong": 3}
 
@@ -124,14 +124,40 @@ def _observations(config, fmt):
     try:
         with _connect(config) as db:
             return {
-                (p, m): (s, latency)
-                for p, m, s, latency in db.execute(
-                    "SELECT provider,model,status,latency FROM availability WHERE format=? AND observed>?",
+                (p, m): (s, latency, observed)
+                for p, m, s, latency, observed in db.execute(
+                    "SELECT provider,model,status,latency,observed FROM availability WHERE format=? AND observed>?",
                     (fmt, time.time() - config["ttl"]),
                 )
             }
     except (OSError, sqlite3.Error):
         return {}
+
+
+def _recovered_timeouts(eligible, attempted, observed, execution, environ):
+    """Use a real request after the provider's timeout backoff has elapsed.
+
+    A cached model failure can live longer than the provider cooldown. Require
+    evidence of recovery from a timeout on that provider. Missing health data,
+    refusals and model-only errors keep their normal observation lifetime.
+    """
+    cutoff = time.time() - execution.cooldown_seconds
+    waiting = [
+        r for r in eligible
+        if (r.provider, r.model) not in attempted
+        and (failure := observed.get((r.provider, r.model))) is not None
+        and failure[0] == "timeout"
+        and failure[2] <= cutoff
+    ]
+    if not waiting:
+        return []
+    recovered = {
+        receipt.provider
+        for receipt in provider_health(environ=environ)
+        if receipt.status == "healthy" and receipt.reason == "timeout"
+        and receipt.consecutive_failures >= execution.failure_threshold
+    }
+    return [r for r in waiting if r.provider in recovered]
 
 
 def _claim_sweep(config, fmt):
@@ -233,6 +259,8 @@ def execute(
             if (r.provider, r.model) not in attempted and observed.get((r.provider, r.model), ("ok", 0))[0] == "ok"
         ]
         candidates = list(order_with_last_resort(tuple(candidates), environ=environ))
+        if not candidates and execution.failover_enabled:
+            candidates = _recovered_timeouts(eligible, attempted, observed, execution, environ)
 
         def rank(r, observed=observed):
             status = observed.get((r.provider, r.model))
@@ -272,10 +300,13 @@ def execute(
             duration = time.monotonic() - started
             # Task-specific rejection is not a global availability observation:
             # another prompt on this model may satisfy its own contract.
+            provider_level = getattr(exc, "provider_level", kind in {"http_401", "http_402", "http_403"})
             if kind != "quality_rejected":
-                _save(config, route, fmt, kind, duration)
+                # Another model on this account may have its own provider timeout.
+                status = "model_timeout" if kind == "timeout" and not provider_level else kind
+                _save(config, route, fmt, status, duration)
             attempts.append(CompletionAttempt(route.provider, route.wire_model, kind, round(duration * 1000)))
-            if getattr(exc, "provider_level", kind in {"http_401", "http_402", "http_403"}):
+            if provider_level:
                 record_failure(route.provider, reason=kind, latency_seconds=duration,
                                policy=execution, environ=environ)
             continue
