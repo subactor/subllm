@@ -1316,9 +1316,20 @@ def test_proxy_returns_503_json_when_credential_source_unavailable(proxy_server,
 @pytest.mark.parametrize("path", [
     "/v1/decide", "/v1/system-one/decide", "/v1/systemone", "/v1/decide/warmup", "/api/chat",
 ])
-def test_retired_d1_is_refused_before_any_upstream_call(proxy_server, monkeypatch, path):
+@pytest.mark.parametrize("model", ["ollama/D1:3B@ticket-123", "d1-3b:latest", "models/D1-3B:Q8_0"])
+def test_retired_d1_is_refused_before_any_upstream_call(proxy_server, monkeypatch, path, model):
     base_url, _ = proxy_server
     monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *_: pytest.fail("unexpected discovery"))
-    status, body, _ = _request("POST", base_url + path, {"model": "ollama/D1:3B@ticket-123"})
+    status, body, _ = _request("POST", base_url + path, {"model": model})
     assert status == 410
     assert body["error"]["code"] == "MODEL_RETIRED"
+
+
+def test_tagged_retired_d1_cannot_be_selected_even_if_installed(monkeypatch):
+    retired = ["d1-3b:latest", "registry/team/D1-3B:q8_0@sha256:abc"]
+    active = ["d1:2b", "d1-omni:2b", "other-d1-3b:latest", "d1-3bigger:latest"]
+    rows = [{"name": tag, "model": tag} for tag in retired + active]
+    monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: rows)
+    assert proxy._installed_ollama_model_names("http://127.0.0.1:1") == active
+    for model in retired:
+        assert proxy._select_local_system_one_ollama_model(model) is None

@@ -174,7 +174,7 @@ _SIZE_PREFERENCES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 
 def _retired_d1(model: str) -> bool:
     tag = model.partition("@")[0].strip().lower().rsplit("/", 1)[-1]
-    return tag in {"d1:3b", "d1-3b"} or tag.startswith(("d1:3b-", "d1-3b-"))
+    return tag in {"d1:3b", "d1-3b"} or tag.startswith(("d1:3b-", "d1-3b-", "d1-3b:", "d1:3b:"))
 
 
 def _is_d1(name: str) -> bool:
