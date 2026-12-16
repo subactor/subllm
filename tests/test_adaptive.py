@@ -260,3 +260,109 @@ def test_measured_latency_does_not_override_declared_priority(config):
     adaptive._save(config, b, "text", "ok", 6)
     result = run(config, "external/pro", lambda r, *a, **k: CompletionResponse("ok", r.provider, r.model), [a, b])
     assert result.provider == "a"
+
+
+def _record_timeout(config, candidate, *, age=260, reason="timeout", observed="timeout", failures=3):
+    from subllm.health import record_failure
+    from subllm.policy_config import load_policy_config
+
+    policy = load_policy_config().execution
+    when = adaptive.time.time() - age
+    for _ in range(failures):
+        record_failure(candidate.provider, reason=reason, latency_seconds=180, policy=policy, now=when)
+    adaptive._save(config, candidate, "text", observed, 180)
+    with sqlite3.connect(config["state"]) as db:
+        db.execute("UPDATE availability SET observed=? WHERE provider=?", (when, candidate.provider))
+
+
+def test_recovered_timeout_can_serve_one_real_request_when_other_account_denied(config):
+    denied, recovered = route("a", "pro-a", 1), route("b", "pro-b", 2)
+    _record_timeout(config, denied, reason="http_403", observed="http_403")
+    _record_timeout(config, recovered)
+    calls = []
+
+    def invoke(candidate, messages, **opts):
+        calls.append((candidate.provider, messages[0]["content"]))
+        assert 0 < opts["timeout_seconds"] <= 30
+        return CompletionResponse("ok", candidate.provider, candidate.model)
+
+    assert run(config, "external/pro", invoke, [denied, recovered]).provider == "b"
+    assert calls == [("b", "private task")]
+    records = adaptive._observations(config, "text")
+    assert records[("a", "pro-a")][0] == "http_403"
+    assert records[("b", "pro-b")][0] == "ok"
+
+
+@pytest.mark.parametrize("changes", [
+    {"age": 100},  # Third failure still has an active exponential cooldown.
+    {"reason": "http_403"}, {"reason": "http_402"}, {"reason": "http_401"},
+    {"observed": "http_429"}, {"observed": "invalid_response"}, {"observed": "http_403"},
+    {"failures": 0},  # A model timeout alone does not establish provider recovery.
+])
+def test_model_timeout_never_bypasses_active_cooldown_or_other_failure(config, changes):
+    candidate = route("a", "pro-a")
+    _record_timeout(config, candidate, **changes)
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("unexpected request"), [candidate])
+
+
+def test_healthy_alternative_precedes_cached_timeout_and_smaller_class_stays_excluded(config):
+    candidate = route("a", "pro-a", 1)
+    _record_timeout(config, candidate)
+    other = route("b", "pro-b", 2)
+    result = run(config, "external/pro", lambda r, *a, **k: CompletionResponse("ok", r.provider, r.model),
+                 [candidate, other])
+    assert result.provider == "b"
+    small = route("c", "small")
+    _record_timeout(config, small)
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("lower class"), [small])
+
+
+def test_timeout_recovery_never_retries_one_route_in_same_request(config):
+    candidate = route("a", "pro-a")
+    _record_timeout(config, candidate)
+    calls = []
+
+    def invoke(r, *args, **kwargs):
+        calls.append(r.model)
+        raise _RetryableAttemptError("timed out", outcome="timeout", provider_level=True)
+
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", invoke, [candidate, candidate])
+    assert calls == ["pro-a"]
+
+
+def test_recovery_keeps_model_specific_timeout_even_after_provider_recovers(config):
+    candidate = route("a", "pro-a")
+
+    def fail(*args, **kwargs):
+        raise _RetryableAttemptError("model timed out", outcome="timeout", provider_level=False)
+
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", fail, [candidate])
+    _record_timeout(config, route("a", "pro-b"))
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("model still cooling"), [candidate])
+
+
+def test_fresh_timeout_cannot_use_an_old_recovery_on_same_account(config):
+    candidate = route("a", "pro-a")
+    _record_timeout(config, route("a", "pro-b"))
+    adaptive._save(config, candidate, "text", "timeout", 180)
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("timeout too recent"), [candidate])
+
+
+def test_disabled_failover_does_not_consider_recovery(config, monkeypatch):
+    from dataclasses import replace
+
+    from subllm import policy_config
+
+    candidate = route("a", "pro-a")
+    _record_timeout(config, candidate)
+    policy = policy_config.load_policy_config()
+    disabled = replace(policy, execution=replace(policy.execution, failover_enabled=False))
+    monkeypatch.setattr(policy_config, "load_policy_config", lambda **kw: disabled)
+    with pytest.raises(CompletionError):
+        run(config, "external/pro", lambda *a, **k: pytest.fail("failover disabled"), [candidate])
