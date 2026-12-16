@@ -81,14 +81,14 @@ def test_nonlocal_or_ambiguous_origin_rejected_before_transport(candidate_url, m
         decide("state", questions(), base_url=candidate_url)
 
 
-@pytest.mark.parametrize("model", ["d1:cloud", "qwen3.5:0.8b", "other/d1:3b", "d1-ultra:latest"])
+@pytest.mark.parametrize("model", ["d1:3b", "d1:cloud", "qwen3.5:0.8b", "other/d1:3b", "d1-ultra:latest"])
 def test_model_is_not_aliased_or_routed_to_other_inference(model, native_server):
     with pytest.raises(ValueError, match="supported names are"):
         decide("state", questions(), model=model, base_url=native_server.base_url)
     assert not native_server.requests
 
 
-@pytest.mark.parametrize("model", ["d1-ultra", "d1:3b", "d1:2b", "d1-omni:2b"])
+@pytest.mark.parametrize("model", ["d1-ultra", "d1:2b", "d1-omni:2b"])
 def test_served_local_decision_models_are_accepted_unaliased(model, native_server):
     native_server.reply = {"model": model, "usage": {"input_tokens": 5, "output_tokens": 0},
                            "answers": {"q": {"type": "noul", "noul": 0.93}}}
@@ -186,10 +186,10 @@ def test_native_timeout_is_reported_once_without_replay(monkeypatch):
 
 
 def test_legacy_adapter_preserves_descriptions_score_labels_and_metadata(native_server):
-    native_server.reply = {"model": "d1:3b", "usage": {"input_tokens": 8, "output_tokens": 0}, "answers": {
+    native_server.reply = {"model": "d1:2b", "usage": {"input_tokens": 8, "output_tokens": 0}, "answers": {
         "risk": {"type": "score", "score": 0.3, "probabilities": {"0": 0.8, "1": 0.1, "2": 0.1}},
     }}
-    payload = {"model": "d1:3b", "state": {"query": "read"}, "questions": [
+    payload = {"model": "d1:2b", "state": {"query": "read"}, "questions": [
         {"id": "risk", "type": "score", "question": "Risk?", "options": {"1": "Low", "2": "Medium", "3": "High"}}]}
     original = deepcopy(payload)
     result = decide_legacy(payload, application="willmux", function="decision-routing", base_url=native_server.base_url)
@@ -197,7 +197,7 @@ def test_legacy_adapter_preserves_descriptions_score_labels_and_metadata(native_
     assert result["answers"]["risk"] == pytest.approx(1.3)
     assert native_server.requests[0][1]["questions"]["risk"]["criteria"] == ["Low", "Medium", "High"]
     assert payload == original
-    assert result["model"] == "d1:3b" and result["usage"]["output_tokens"] == 0
+    assert result["model"] == "d1:2b" and result["usage"]["output_tokens"] == 0
 
 
 def test_legacy_invalid_question_is_not_silently_dropped(native_server):
@@ -229,16 +229,17 @@ def test_d1_ultra_decision_model_resolution_and_exports(monkeypatch):
 
     assert DEFAULT_DECISION_MODEL == "d1:2b"
     assert DEFAULT_OMNI_DECISION_MODEL == "d1-omni:2b"
-    assert ROLLBACK_DECISION_MODEL == "d1:3b"
+    assert ROLLBACK_DECISION_MODEL == DEFAULT_DECISION_MODEL
     assert "d1-ultra" in DECISION_MODELS
-    assert "d1:3b" in DECISION_MODELS
+    assert "d1:3b" not in DECISION_MODELS
     assert "d1:2b" in DECISION_MODELS
     assert "d1-omni:2b" in DECISION_MODELS
     assert resolve_decision_model("d1-ultra") == "d1-ultra"
     assert resolve_decision_model("d1") == DEFAULT_DECISION_MODEL
     assert resolve_decision_model("d1:latest") == DEFAULT_DECISION_MODEL
     assert resolve_decision_model("d1-omni") == DEFAULT_OMNI_DECISION_MODEL
-    assert resolve_decision_model("d1:3b") == "d1:3b"
+    with pytest.raises(ValueError):
+        resolve_decision_model("d1:3b")
     assert resolve_decision_model(has_audio=True) == "d1-omni:2b"
 
     monkeypatch.setenv("SUBLLM_DECISION_MODEL", "d1-ultra")
@@ -268,9 +269,9 @@ def test_parse_keep_alive_rejects_out_of_bounds(value):
 
 
 def test_keep_alive_from_legacy_payload_reaches_native_systemone(native_server):
-    payload = {"model": "d1:3b", "state": {"q": 1}, "keep_alive": "2m", "questions": [
+    payload = {"model": "d1:2b", "state": {"q": 1}, "keep_alive": "2m", "questions": [
         {"id": "route", "type": "choice", "question": "Which?", "options": ["read", "write"]}]}
-    native_server.reply = {"model": "d1:3b", "usage": {"input_tokens": 1, "output_tokens": 0}, "answers": {
+    native_server.reply = {"model": "d1:2b", "usage": {"input_tokens": 1, "output_tokens": 0}, "answers": {
         "route": {"type": "choice", "choice": "read", "probabilities": {"read": 0.9, "write": 0.1}}}}
     from subllm.decisions import parse_keep_alive
     decide_legacy(payload, base_url=native_server.base_url, keep_alive=parse_keep_alive(payload["keep_alive"]))
@@ -312,14 +313,14 @@ def test_decide_audio_uses_d1_omni_and_allows_null_state(native_server):
 
 def test_warmup_without_load_duration_reports_none(native_server):
     from subllm.decisions import warmup
-    native_server.reply = {"model": "d1:3b", "answers": READY, "usage": {"input_tokens": 42, "output_tokens": 0}}
+    native_server.reply = {"model": "d1:2b", "answers": READY, "usage": {"input_tokens": 42, "output_tokens": 0}}
     result = warmup(base_url=native_server.base_url)
     assert result["load_duration_ms"] is None and result["duration_ms"] >= 0
 
 
 def test_warmup_without_system_one_answer_fails(native_server):
     from subllm.decisions import DecisionError, warmup
-    native_server.reply = {"model": "d1:3b", "done": True}
+    native_server.reply = {"model": "d1:2b", "done": True}
     with pytest.raises(DecisionError):
         warmup(base_url=native_server.base_url)
 
@@ -369,7 +370,7 @@ def test_proxy_local_attempt_uses_request_timeout(monkeypatch, requested, expect
 
 def test_proxy_warmup_endpoint_and_keep_alive_validation(monkeypatch, native_server):
     proxy, server, base = _proxy(monkeypatch, native_server.base_url)
-    native_server.reply = {"model": "d1:3b", "answers": READY, "load_duration": 1_000_000}
+    native_server.reply = {"model": "d1:2b", "answers": READY, "load_duration": 1_000_000}
     try:
         status, body = _post_json(base + "/v1/decide/warmup", {"keep_alive": "1m"})
         bad_status, bad = _post_json(base + "/v1/decide", {"keep_alive": "10h", "questions": [

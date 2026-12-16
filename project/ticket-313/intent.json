@@ -1,0 +1,32 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-313",
+  "summary": "Exclude retired D1 tags from SubLLM decisions and local fallback selection",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-313/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/decisions.py",
+    "src/subllm/proxy.py",
+    "tests/test_decisions.py",
+    "tests/test_proxy.py",
+    "tests/test_proxy_catalog_authenticity.py",
+    "tests/test_proxy_deadline.py",
+    "tests/test_proxy_forward_usage.py",
+    "tests/test_proxy_models.py",
+    "tests/test_proxy_residency.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

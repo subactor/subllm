@@ -187,7 +187,7 @@ def test_legacy_d1_fallback_subtracts_elapsed_time_across_stages(monkeypatch):
         return True
 
     def catalog(upstream, *args):
-        return [{"name": "d1:3b", "model": "d1:3b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}]
+        return [{"name": "d1:2b", "model": "d1:2b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}]
 
     def fake_local(upstream, model, messages, **kwargs):
         local_budgets.append((model, kwargs["timeout_seconds"]))
@@ -208,7 +208,7 @@ def test_legacy_d1_fallback_subtracts_elapsed_time_across_stages(monkeypatch):
             server,
             "/v1/decide",
             {
-                "model": "d1:3b",
+                "model": "d1:2b",
                 "timeout": 10.0,
                 "allow_remote_fallback": True,
                 "questions": [{"id": "route", "type": "choice", "options": ["run", "wait"]}],
@@ -220,7 +220,7 @@ def test_legacy_d1_fallback_subtracts_elapsed_time_across_stages(monkeypatch):
         server.server_close()
     # Check with declared app/fn headers too so _refuse_remote_decide permits fallback:
     assert status == 503 or status == 200
-    assert local_budgets == [("d1:3b", 8.5), ("qwen3.5:0.8b", 6.5)]
+    assert local_budgets == [("d1:2b", 8.5), ("qwen3.5:0.8b", 6.5)]
     if status == 200:
         assert remote_budgets == [4.5]
 
@@ -239,7 +239,7 @@ def test_legacy_d1_fallback_with_route_subtracts_remaining_remote_budget(monkeyp
         return True
 
     def catalog(*_args):
-        return [{"name": "d1:3b", "model": "d1:3b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}]
+        return [{"name": "d1:2b", "model": "d1:2b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}]
 
     def fake_local(upstream, model, messages, **kwargs):
         local_budgets.append((model, kwargs["timeout_seconds"]))
@@ -259,7 +259,7 @@ def test_legacy_d1_fallback_with_route_subtracts_remaining_remote_budget(monkeyp
     req = Request(
         url,
         data=json.dumps({
-            "model": "d1:3b",
+            "model": "d1:2b",
             "timeout": 10.0,
             "allow_remote_fallback": True,
             "questions": [{"id": "route", "type": "choice", "options": ["run", "wait"]}],
@@ -280,7 +280,7 @@ def test_legacy_d1_fallback_with_route_subtracts_remaining_remote_budget(monkeyp
         server.server_close()
     assert status == 200
     assert body["answers"] == {"route": "run"}
-    assert local_budgets == [("d1:3b", 8.5), ("qwen3.5:0.8b", 6.5)]
+    assert local_budgets == [("d1:2b", 8.5), ("qwen3.5:0.8b", 6.5)]
     assert remote_budgets == [4.5]
 
 
@@ -292,7 +292,7 @@ def test_legacy_d1_stops_with_504_when_budget_exhausted_in_first_attempt(monkeyp
     monkeypatch.setattr(proxy_forward.time, "monotonic", lambda: clock[0])
 
     def catalog(*_args):
-        return [{"name": "d1:3b", "model": "d1:3b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}]
+        return [{"name": "d1:2b", "model": "d1:2b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}]
 
     def slow_d1(upstream, model, messages, **kwargs):
         local_models.append(model)
@@ -309,7 +309,7 @@ def test_legacy_d1_stops_with_504_when_budget_exhausted_in_first_attempt(monkeyp
             server,
             "/v1/decide",
             {
-                "model": "d1:3b",
+                "model": "d1:2b",
                 "timeout": 4.0,
                 "allow_remote_fallback": True,
                 "questions": [{"id": "route", "type": "choice", "options": ["run", "wait"]}],
@@ -322,7 +322,7 @@ def test_legacy_d1_stops_with_504_when_budget_exhausted_in_first_attempt(monkeyp
     assert body["error"]["code"] == "UPSTREAM_TIMEOUT"
     assert body["error"]["reason"] == "client_deadline_exceeded"
     assert body["error"]["cancellation_state"] == "unconfirmed"
-    assert local_models == ["d1:3b"]
+    assert local_models == ["d1:2b"]
     assert remote_called == []
 
 

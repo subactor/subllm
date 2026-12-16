@@ -34,8 +34,9 @@ _MAX_RESPONSE = 1048576
 # an unlisted name must fail closed instead of reaching a chat or remote provider.
 DEFAULT_DECISION_MODEL = "d1:2b"
 DEFAULT_OMNI_DECISION_MODEL = "d1-omni:2b"
-ROLLBACK_DECISION_MODEL = "d1:3b"
-DECISION_MODELS = frozenset({"d1:2b", "d1-omni:2b", "d1:3b", "d1-ultra"})
+# Preserve the public constant for callers that import it.
+ROLLBACK_DECISION_MODEL = DEFAULT_DECISION_MODEL
+DECISION_MODELS = frozenset({"d1:2b", "d1-omni:2b", "d1-ultra"})
 _BARE_DECISION_ALIASES = frozenset({"d1", "d1:latest"})
 _OMNI_DECISION_ALIASES = frozenset({"d1-omni", "d1-omni:latest"})
 

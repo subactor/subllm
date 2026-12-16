@@ -599,11 +599,11 @@ def test_decide_preserves_a_validated_native_answer(proxy_server, monkeypatch):
     from subllm import decisions
 
     monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *_: True)
-    monkeypatch.setattr(proxy, "_select_local_system_one_ollama_model", lambda *_: "d1:3b")
+    monkeypatch.setattr(proxy, "_select_local_system_one_ollama_model", lambda *_: "d1:2b")
     native = {"answers": {"risk": 2.25}, "probabilities": {"risk": {"1": 0.25, "2": 0.25, "3": 0.5}},
               "decision_source": "native_d1", "probability_kind": "native_calibrated"}
     monkeypatch.setattr(decisions, "decide_legacy",
-                        lambda *args, **kwargs: dict(native, model="d1:3b", usage={}))
+                        lambda *args, **kwargs: dict(native, model="d1:2b", usage={}))
     question = {"id": "risk", "type": "score", "options": ["1", "2", "3"]}
     status, body, _ = _request("POST", proxy_server[0] + "/v1/decide", {"questions": [question]})
     assert status == 200
@@ -613,23 +613,23 @@ def test_decide_preserves_a_validated_native_answer(proxy_server, monkeypatch):
 def test_system_one_model_selection_prefers_d1_and_keeps_qwen_fallback(monkeypatch):
     installed = [
         {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"},
-        {"name": "d1:3b", "model": "d1:3b"},
+        {"name": "d1:2b", "model": "d1:2b"},
     ]
     monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: installed)
 
-    assert proxy._select_local_system_one_ollama_model("d1") == "d1:3b"
-    assert proxy._select_local_system_one_ollama_model("d1:3b") == "d1:3b"
-    assert proxy._select_local_system_one_ollama_model("d1:3b", exclude_d1=True) == "qwen3.5:0.8b"
+    assert proxy._select_local_system_one_ollama_model("d1") == "d1:2b"
+    assert proxy._select_local_system_one_ollama_model("d1:2b") == "d1:2b"
+    assert proxy._select_local_system_one_ollama_model("d1:2b", exclude_d1=True) == "qwen3.5:0.8b"
 
     monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: installed[:1])
-    assert proxy._select_local_system_one_ollama_model("d1:3b") == "qwen3.5:0.8b"
+    assert proxy._select_local_system_one_ollama_model("d1:2b") == "qwen3.5:0.8b"
 
     aliases_only = [
         {"name": "d1:latest", "model": "d1:latest"},
         {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"},
     ]
     monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: aliases_only)
-    assert proxy._select_local_system_one_ollama_model("d1:3b") == "qwen3.5:0.8b"
+    assert proxy._select_local_system_one_ollama_model("d1:2b") == "qwen3.5:0.8b"
 
     d1_2b_and_3b = [
         {"name": "d1:2b", "model": "d1:2b"},
@@ -639,10 +639,11 @@ def test_system_one_model_selection_prefers_d1_and_keeps_qwen_fallback(monkeypat
     monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: d1_2b_and_3b)
     assert proxy._select_local_system_one_ollama_model("d1") == "d1:2b"
     assert proxy._select_local_system_one_ollama_model("d1-omni") == "d1-omni:2b"
-    assert proxy._select_local_system_one_ollama_model("d1:3b") == "d1:3b"
+    assert proxy._select_local_system_one_ollama_model("d1:3b") is None
 
     monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: [{"name": "d1:3b", "model": "d1:3b"}])
-    assert proxy._select_local_system_one_ollama_model("d1:2b") == "d1:3b"
+    assert proxy._select_local_system_one_ollama_model("d1:2b") is None
+    assert proxy._select_local_system_one_ollama_model("d1") is None
 
 
 def test_ollama_d1_uses_native_system_one_contract_and_normalizes_answers(monkeypatch):
@@ -660,7 +661,7 @@ def test_ollama_d1_uses_native_system_one_contract_and_normalizes_answers(monkey
         ],
     }
     upstream_data = {
-        "model": "d1:3b",
+        "model": "d1:2b",
         "answers": {
             "operation": {"type": "choice", "choice": "op_0", "probabilities": {"op_0": 0.9, "NO_MATCH": 0.1}},
             "safe": {"type": "noul", "noul": 0.8},
@@ -686,7 +687,7 @@ def test_ollama_d1_uses_native_system_one_contract_and_normalizes_answers(monkey
     monkeypatch.setattr("subllm.decisions._post", fake_native_post)
     response = proxy._complete_ollama_system_one(
         "http://127.0.0.1:11434",
-        "d1:3b",
+        "d1:2b",
         [],
         request_payload=request_payload,
         timeout_seconds=3.0,
@@ -700,7 +701,7 @@ def test_ollama_d1_uses_native_system_one_contract_and_normalizes_answers(monkey
     assert seen["identity"] == {"application": "willmux", "function": "decision-routing",
                                 "request_id": "proxy-d1-identity"}
     assert seen["body"] == {
-        "model": "d1:3b",
+        "model": "d1:2b",
         "keep_alive": 90,
         "state": {"query": "Zrestartuj worker na staging."},
         "questions": {
@@ -719,7 +720,7 @@ def test_ollama_d1_uses_native_system_one_contract_and_normalizes_answers(monkey
     }
     parsed = json.loads(response.content)
     assert response.provider == "ollama"
-    assert response.model == "d1:3b"
+    assert response.model == "d1:2b"
     assert response.usage == {"input_tokens": 42, "output_tokens": 0}
     assert parsed["answers"]["operation"] == "op_0"
     assert parsed["probabilities"]["operation"] == {"op_0": 0.9, "NO_MATCH": 0.1}
@@ -746,19 +747,19 @@ def test_proxy_explicit_offline_mode_uses_shared_sdk_with_cold_start_budget(prox
 
     def local(payload, **kwargs):
         calls.append((payload, kwargs))
-        return {"model": "d1:3b", "provider": "ollama", "usage": {"input_tokens": 10, "output_tokens": 0},
+        return {"model": "d1:2b", "provider": "ollama", "usage": {"input_tokens": 10, "output_tokens": 0},
                 "probabilities": {"safe": {"true": 0.1, "false": 0.9}}, "answers": {"safe": False}}
 
     monkeypatch.setattr("subllm.decisions.decide_legacy", local)
     monkeypatch.setattr(proxy, "_select_local_system_one_ollama_model",
                         lambda *a, **k: pytest.fail("No discovery in offline mode"))
     status, body, headers = _request("POST", f"{base_url}/v1/decide", {
-        "offline": True, "model": "d1:3b", "state": "Do not restart", "questions": [
+        "offline": True, "model": "d1:2b", "state": "Do not restart", "questions": [
             {"id": "safe", "type": "noul", "question": "May it restart?"}]},
         headers={"X-Application": "willmux", "X-Function": "decision-routing"})
     assert status == 200
     assert body["provider"] == "ollama" and body["usage"]["output_tokens"] == 0
-    assert headers["X-Subactor-Model"] == "d1:3b"
+    assert headers["X-Subactor-Model"] == "d1:2b"
     assert len(calls) == 1
     assert calls[0][1] == {"base_url": server.RequestHandlerClass.ollama_upstream, "timeout_seconds": 120.0,
                            "application": "willmux", "function": "decision-routing", "request_id": body["id"]}
@@ -781,7 +782,7 @@ def test_proxy_explicit_offline_failure_never_selects_or_invokes_other_models(pr
     monkeypatch.setattr(proxy, "_select_local_system_one_ollama_model", forbidden)
     monkeypatch.setattr(server.RequestHandlerClass, "_execute_model_or_route", forbidden)
     status, body, _ = _request("POST", f"{base_url}/v1/decide", {
-        "offline": True, "model": "d1:3b", "questions": [{"id": "safe", "type": "noul"}]})
+        "offline": True, "model": "d1:2b", "questions": [{"id": "safe", "type": "noul"}]})
     assert status == 503 and calls == [1]
     assert "OFFLINE_DECISION_UNAVAILABLE" in json.dumps(body)
     assert "PRIVATE NATIVE FAILURE" not in json.dumps(body)
@@ -809,7 +810,7 @@ def test_proxy_system_one_retries_qwen_after_local_d1_failure(proxy_server, monk
     monkeypatch.setattr(
         proxy,
         "get_upstream_ollama_models",
-        lambda *_: [{"name": "d1:3b", "model": "d1:3b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}],
+        lambda *_: [{"name": "d1:2b", "model": "d1:2b"}, {"name": "qwen3.5:0.8b", "model": "qwen3.5:0.8b"}],
     )
     seen = []
     identities = []
@@ -843,7 +844,7 @@ def test_proxy_system_one_retries_qwen_after_local_d1_failure(proxy_server, monk
                                headers={"X-Application": "willmux", "X-Function": "routing"})
 
     assert status == 200
-    assert seen == ["d1:3b", "qwen3.5:0.8b"]
+    assert seen == ["d1:2b", "qwen3.5:0.8b"]
     assert body["requested_model"] == "d1:2b"
     assert body["model"] == "qwen3.5:0.8b"
     assert body["answers"]["operation"] == "op_0"
@@ -989,7 +990,7 @@ def test_route_token_allows_routed_models_and_keeps_local_forward_open(proxy_ser
 def test_local_ollama_500_does_not_reach_cloud_without_explicit_fallback(proxy_server, monkeypatch, allow):
     """SUB-02: a failing local decision model returns 503 unless remote fallback is explicitly allowed."""
     monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *_: True)
-    monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: [{"name": "d1:3b", "model": "d1:3b"}])
+    monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: [{"name": "d1:2b", "model": "d1:2b"}])
 
     def ollama_500(*args, **kwargs):
         raise proxy.HTTPError("http://127.0.0.1:11434/api/chat", 500, "Internal Server Error", None, None)
@@ -1310,3 +1311,14 @@ def test_proxy_returns_503_json_when_credential_source_unavailable(proxy_server,
     assert status == 503
     assert body["error"]["code"] == "CREDENTIAL_SOURCE_UNAVAILABLE"
     assert "timed out" in body["error"]["message"]
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/decide", "/v1/system-one/decide", "/v1/systemone", "/v1/decide/warmup", "/api/chat",
+])
+def test_retired_d1_is_refused_before_any_upstream_call(proxy_server, monkeypatch, path):
+    base_url, _ = proxy_server
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *_: pytest.fail("unexpected discovery"))
+    status, body, _ = _request("POST", base_url + path, {"model": "ollama/D1:3B@ticket-123"})
+    assert status == 410
+    assert body["error"]["code"] == "MODEL_RETIRED"
