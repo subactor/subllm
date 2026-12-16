@@ -1333,3 +1333,55 @@ def test_tagged_retired_d1_cannot_be_selected_even_if_installed(monkeypatch):
     assert proxy._installed_ollama_model_names("http://127.0.0.1:1") == active
     for model in retired:
         assert proxy._select_local_system_one_ollama_model(model) is None
+
+
+def test_unloaded_omni_selection_never_returns_an_installed_text_model(monkeypatch):
+    installed = [{"name": "d1:2b"}, {"name": "qwen3.5:0.8b"}]
+    monkeypatch.setattr(proxy, "get_upstream_ollama_models", lambda *_: installed)
+    for model in ("d1-omni:2b", "decision-omni", "d1-omni:latest", "mesh/d1-omni"):
+        assert proxy._select_local_system_one_ollama_model(model) is None
+    installed.append({"name": "d1-omni:2b"})
+    assert proxy._select_local_system_one_ollama_model("decision-omni") == "d1-omni:2b"
+
+
+@pytest.mark.parametrize("route, model, media, offline", [
+    ("/v1/decide", "d1-omni:2b", {}, False),
+    ("/v1/system-one/decide", "decision-omni", {}, True),
+    ("/v1/decide", "d1:2b", {"files": ["data:audio/wav;base64,UklGRg=="]}, False),
+    ("/v1/decide", "decision", {"files": ["data:audio/wav;base64,UklGRg=="]}, True),
+])
+def test_omni_unavailable_does_not_invoke_another_model(proxy_server, monkeypatch, route, model, media, offline):
+    from subllm.decisions import DecisionError
+
+    base_url, server = proxy_server
+    calls = []
+
+    def unavailable(payload, **kwargs):
+        calls.append(payload)
+        raise DecisionError("private backend details")
+
+    monkeypatch.setattr("subllm.decisions.decide_legacy", unavailable)
+    monkeypatch.setattr(proxy, "_resolve_system_one_ollama_upstream", lambda *_: "http://127.0.0.1:1")
+    monkeypatch.setattr(proxy, "is_upstream_ollama_alive", lambda *_: False)
+    monkeypatch.setattr(server.RequestHandlerClass, "_execute_model_or_route",
+                        lambda *a, **k: pytest.fail("unexpected remote model"))
+    status, body, _ = _request("POST", base_url + route, {
+        "offline": offline, "model": model, "state": "example", **media,
+        "questions": [{"id": "safe", "type": "noul"}],
+    })
+    assert status == 503 and body["error"]["code"] == "OFFLINE_DECISION_UNAVAILABLE"
+    assert [call["model"] for call in calls] == ["d1-omni:2b"]
+    assert calls[0].get("files") == media.get("files")
+    assert "private" not in json.dumps(body)
+
+
+def test_typed_omni_preserves_requested_role_and_reports_actual_model(proxy_server, monkeypatch):
+    def local(payload, **kwargs):
+        return {"model": payload["model"], "answers": {"safe": False}, "usage": {}}
+
+    monkeypatch.setattr("subllm.decisions.decide_legacy", local)
+    status, body, headers = _request("POST", proxy_server[0] + "/v1/decide", {
+        "offline": True, "model": "decision-omni", "questions": [{"id": "safe", "type": "noul"}],
+    })
+    assert status == 200 and body["requested_model"] == "decision-omni"
+    assert headers["X-Subactor-Model"] == body["model"] == "d1-omni:2b"

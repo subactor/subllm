@@ -37,18 +37,29 @@ DEFAULT_OMNI_DECISION_MODEL = "d1-omni:2b"
 # Preserve the public constant for callers that import it.
 ROLLBACK_DECISION_MODEL = DEFAULT_DECISION_MODEL
 DECISION_MODELS = frozenset({"d1:2b", "d1-omni:2b", "d1-ultra"})
-_BARE_DECISION_ALIASES = frozenset({"d1", "d1:latest"})
-_OMNI_DECISION_ALIASES = frozenset({"d1-omni", "d1-omni:latest"})
+_BARE_DECISION_ALIASES = frozenset({"decision", "d1", "d1:latest", "mesh/d1", "d1-2b", DEFAULT_DECISION_MODEL})
+_OMNI_DECISION_ALIASES = frozenset({
+    "decision-omni", "omni", "d1-omni", "d1-omni:latest", "mesh/d1-omni", "d1-omni-2b", DEFAULT_OMNI_DECISION_MODEL,
+})
+
+
+def native_decision_role(model: str, *, has_audio: bool = False) -> str | None:
+    """Match OQLLM roles without rewriting other local tags or application routes."""
+    requested = model.strip().lower()
+    if requested in _OMNI_DECISION_ALIASES:
+        return DEFAULT_OMNI_DECISION_MODEL
+    if requested in _BARE_DECISION_ALIASES:
+        return DEFAULT_OMNI_DECISION_MODEL if has_audio else DEFAULT_DECISION_MODEL
+    return None
 
 
 def resolve_decision_model(model=None, *, has_audio=False):
     """Return the reported local decision model name, or raise without inference."""
     fallback_default = DEFAULT_OMNI_DECISION_MODEL if has_audio else DEFAULT_DECISION_MODEL
     requested = (model or os.environ.get("SUBLLM_DECISION_MODEL") or fallback_default).strip()
-    if requested in _BARE_DECISION_ALIASES:
-        return DEFAULT_DECISION_MODEL
-    if requested in _OMNI_DECISION_ALIASES:
-        return DEFAULT_OMNI_DECISION_MODEL
+    role = native_decision_role(requested, has_audio=has_audio)
+    if role:
+        return role
     if requested not in DECISION_MODELS:
         raise ValueError(
             "Offline decisions require a served local decision model; "
