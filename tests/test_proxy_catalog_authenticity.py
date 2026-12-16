@@ -78,8 +78,8 @@ def test_catalog_preserves_authentic_local_metadata_and_distinguishes_aliases(mo
             "details": {"family": "qwen2"},
         },
         {
-            "name": "d1:3b",
-            "model": "d1:3b",
+            "name": "d1:2b",
+            "model": "d1:2b",
             "size": 2048,
             "digest": "sha256:d1feed",
         },

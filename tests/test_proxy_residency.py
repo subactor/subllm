@@ -65,7 +65,7 @@ def _upstream_server(*, delay: float = 0.0, ps_models: list[dict] | None = None,
                 if state["delay"] > 0:
                     time.sleep(state["delay"])
                 if self.path == "/v1/systemone":
-                    model = body.get("model") or "d1:3b"
+                    model = body.get("model") or "d1:2b"
                     answers = {
                         q: {"type": "choice", "choice": "run", "probabilities": {"run": 0.9, "wait": 0.1}}
                         for q in body.get("questions", {})
@@ -126,7 +126,7 @@ def test_offline_decide_and_forward_propagate_keep_alive_zero_and_update_residen
             "POST",
             "/v1/decide",
             json.dumps({
-                "model": "d1:3b",
+                "model": "d1:2b",
                 "offline": True,
                 "keep_alive": 0,
                 "questions": [{"id": "q", "type": "choice", "question": "Pick one?", "options": ["run", "wait"]}],
@@ -134,7 +134,7 @@ def test_offline_decide_and_forward_propagate_keep_alive_zero_and_update_residen
         )
         assert st == 200
         assert state["requests"][-1][0] == "/v1/systemone"
-        assert state["requests"][-1][1]["model"] == "d1:3b"
+        assert state["requests"][-1][1]["model"] == "d1:2b"
         assert state["requests"][-1][1]["keep_alive"] == 0
         assert body["residency_state"] == "evicted"
         assert hdrs["X-Subactor-Residency-State"] == "evicted"
@@ -173,7 +173,7 @@ def test_offline_decide_and_forward_propagate_keep_alive_zero_and_update_residen
         st_res, _, res_doc = _request(server, "GET", "/v1/ai/residency")
         assert st_res == 200
         assert res_doc["backend_ps_available"] is False
-        assert res_doc["models"]["d1:3b"]["state"] == "evicted"
+        assert res_doc["models"]["d1:2b"]["state"] == "evicted"
         assert res_doc["models"]["unregistered-local:1b"]["state"] == "loaded"
         assert "catalog-only:7b" not in res_doc["models"]
     finally:

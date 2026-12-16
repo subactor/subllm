@@ -126,7 +126,7 @@ SYSTEM_ONE_LOCAL_OLLAMA_MODELS: tuple[str, ...] = (
 )
 SYSTEM_ONE_DEFAULT_D1_MODEL = "d1:2b"
 SYSTEM_ONE_OMNI_D1_MODEL = "d1-omni:2b"
-SYSTEM_ONE_FALLBACK_D1_MODELS = ("d1:2b", "d1:3b")
+SYSTEM_ONE_FALLBACK_D1_MODELS = (SYSTEM_ONE_DEFAULT_D1_MODEL,)
 
 _TICKET_PATTERN = re.compile(r"^(ticket-[A-Za-z0-9_.-]+)")
 
@@ -172,6 +172,11 @@ _SIZE_PREFERENCES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 
+def _retired_d1(model: str) -> bool:
+    tag = model.partition("@")[0].strip().lower().rsplit("/", 1)[-1]
+    return tag in {"d1:3b", "d1-3b"} or tag.startswith(("d1:3b-", "d1-3b-"))
+
+
 def _is_d1(name: str) -> bool:
     n = name.strip().lower()
     return n in ("d1", "d1-omni") or n.startswith(("d1:", "d1-omni:"))
@@ -185,7 +190,7 @@ def _installed_ollama_model_names(upstream_url: str) -> list[str]:
         rem = deadline - time.monotonic()
         raw_models = get_upstream_ollama_models(upstream_url, min(0.8, max(0.001, rem))) or []
     names = (str(m.get("name") or m.get("model") or "").strip() for m in raw_models)
-    return [name for name in names if name]
+    return [name for name in names if name and not _retired_d1(name)]
 
 
 def _first_installed(candidates: Sequence[str], installed: set[str]) -> str | None:
@@ -216,6 +221,8 @@ def _select_local_system_one_ollama_model(
     exclude_d1: bool = False,
 ) -> str | None:
     """Select an installed local System One model, preferring d1 when it was requested."""
+    if _retired_d1(requested_model):
+        return None
     installed_names = _installed_ollama_model_names(upstream_url)
     if not installed_names:
         return None
@@ -250,7 +257,7 @@ _NATIVE_D1_PREFIXES = ("d1:", "d1-", "liquid-", "liquid/")
 
 def _is_native_d1_model(model: str) -> bool:
     n = model.strip().lower()
-    return n in _NATIVE_D1_NAMES or n.startswith(_NATIVE_D1_PREFIXES)
+    return not _retired_d1(n) and (n in _NATIVE_D1_NAMES or n.startswith(_NATIVE_D1_PREFIXES))
 
 
 def _ollama_system_one_body(ollama_model: str, messages: Sequence[Mapping[str, Any]], temperature: float,
@@ -1465,6 +1472,9 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 return
             if not isinstance(payload, Mapping):
                 self._error(400, "INVALID_REQUEST", "JSON object payload is required")
+                return
+            if _retired_d1(str(payload.get("model") or "")):
+                self._error(410, "MODEL_RETIRED", "Use d1:2b through the OQLLM gateway")
                 return
             if path in {"/v1/speech/transcribe", "/v1/speech/synthesize"}:
                 self._handle_speech(path, payload)

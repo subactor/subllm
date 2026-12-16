@@ -20,7 +20,7 @@ UPSTREAM_TAGS = [
      "modified_at": "2026-11-02T10:00:00Z",
      "details": {"format": "gguf", "family": "qwen2", "families": ["qwen2"], "parameter_size": "3.1B",
                  "quantization_level": "Q8_0"}},
-    {"name": "d1:3b", "model": "d1:3b", "size": 2019393189, "digest": "sha256:ccc",
+    {"name": "d1:2b", "model": "d1:2b", "size": 2019393189, "digest": "sha256:ccc",
      "modified_at": "2026-11-03T10:00:00Z",
      "details": {"format": "gguf", "family": "llama", "parameter_size": "3.2B", "quantization_level": "Q4_K_M"}},
 ]
@@ -73,7 +73,7 @@ def _call(server, method, path, payload=None):
 def test_upstream_tags_of_a_catalog_family_stay_visible(servers):
     server, _ = servers
     ids = [m["id"] for m in _call(server, "GET", "/v1/models")["data"]]
-    assert "qwen2.5-coder" in ids and "qwen2.5-coder:7b" in ids and "qwen2.5-coder:3b" in ids and "d1:3b" in ids
+    assert "qwen2.5-coder" in ids and "qwen2.5-coder:7b" in ids and "qwen2.5-coder:3b" in ids and "d1:2b" in ids
     assert len(ids) == len(set(ids))
 
 

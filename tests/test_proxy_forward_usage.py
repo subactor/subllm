@@ -104,14 +104,14 @@ def test_forward_is_journaled_with_attribution_and_counts(forward, path, stream,
 
 def test_forward_without_headers_is_attributed_to_the_proxy(forward):
     server = forward()
-    assert _post(server, "/api/chat", {"model": "d1:3b", "messages": [{"role": "user", "content": "x"}]}) == 200
+    assert _post(server, "/api/chat", {"model": "d1:2b", "messages": [{"role": "user", "content": "x"}]}) == 200
     attempt, = _attempts()
     assert (attempt["application"], attempt["function"]) == ("subactor-proxy", "forward")
 
 
 def test_upstream_http_error_is_journaled_as_error(forward):
     server = forward(status=500)
-    assert _post(server, "/api/chat", {"model": "d1:3b", "messages": [{"role": "user", "content": "x"}]}) == 500
+    assert _post(server, "/api/chat", {"model": "d1:2b", "messages": [{"role": "user", "content": "x"}]}) == 500
     attempt, = _attempts()
     assert attempt["status"] == "error" and attempt["diagnostic_code"] == "HTTP_500"
     assert attempt["input_tokens"] is None
@@ -133,7 +133,7 @@ def test_forward_usage_counts(path, body, expected):
 def test_parse_strict_json_object_and_correlated_telemetry():
     from subllm.proxy_forward import ForwardJSONError, correlate_forward_telemetry, parse_strict_json_object
 
-    assert parse_strict_json_object(b'{"model":"d1:3b"}') == {"model": "d1:3b"}
+    assert parse_strict_json_object(b'{"model":"d1:2b"}') == {"model": "d1:2b"}
     for raw, status in [(b"[1, 2]", 400), (b"null", 400), (b"123", 400), (b'{"a":1,"a":2}', 400),
                         (b'{"x":NaN}', 400), (b"\xff\xfe", 400), (b"{}" * 600_000, 413)]:
         with pytest.raises(ForwardJSONError) as exc_info:
