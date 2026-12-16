@@ -380,3 +380,18 @@ def test_proxy_warmup_endpoint_and_keep_alive_validation(monkeypatch, native_ser
         server.server_close()
     assert status == 200 and body["load_duration_ms"] == 1 and body["keep_alive"] == 60
     assert bad_status == 400 and bad["error"]["code"] == "INVALID_REQUEST"
+
+
+@pytest.mark.parametrize("role", ["decision-omni", "omni", "mesh/d1-omni", "d1-omni-2b", "D1-OMNI:2B"])
+def test_resolve_oqllm_omni_roles(role):
+    from subllm.decisions import resolve_decision_model
+
+    assert resolve_decision_model(role) == "d1-omni:2b"
+
+
+@pytest.mark.parametrize("role", ["decision", "d1", "d1:latest", "mesh/d1", "d1-2b", "d1:2b"])
+def test_oqllm_audio_promotes_even_explicit_d1_aliases(role):
+    from subllm.decisions import resolve_decision_model
+
+    assert resolve_decision_model(role) == "d1:2b"
+    assert resolve_decision_model(role, has_audio=True) == "d1-omni:2b"

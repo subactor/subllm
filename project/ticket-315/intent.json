@@ -1,0 +1,27 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-315",
+  "summary": "Keep OQLLM Omni decisions on the requested native model without text substitution",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-315/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/decisions.py",
+    "src/subllm/proxy.py",
+    "tests/test_decisions.py",
+    "tests/test_proxy.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

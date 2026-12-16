@@ -227,18 +227,17 @@ def _select_local_system_one_ollama_model(
     if not installed_names:
         return None
     installed_set = set(installed_names)
-    req = requested_model.strip()
+    from .decisions import native_decision_role
+
+    role = native_decision_role(requested_model)
+    if role == SYSTEM_ONE_OMNI_D1_MODEL:
+        return role if not exclude_d1 and role in installed_set else None
+    req = role or requested_model.strip()
     exact = _exact_installed_model(req, installed_set, exclude_d1)
     if exact is not None:
         return exact
     if not exclude_d1 and _is_d1(req):
-        req_low = req.lower()
-        if req_low in ("d1", "d1:latest"):
-            candidates = SYSTEM_ONE_FALLBACK_D1_MODELS
-        elif req_low in ("d1-omni", "d1-omni:latest"):
-            candidates = (SYSTEM_ONE_OMNI_D1_MODEL, *SYSTEM_ONE_FALLBACK_D1_MODELS)
-        else:
-            candidates = (req, *SYSTEM_ONE_FALLBACK_D1_MODELS)
+        candidates = (req, *SYSTEM_ONE_FALLBACK_D1_MODELS)
         d1_candidate = _first_installed(candidates, installed_set)
         if d1_candidate is not None:
             return d1_candidate
@@ -1533,7 +1532,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         return declared_app, declared_func
 
     def _decide_offline(self, payload: Mapping[str, Any], clean_model: str, timeout: float,
-                        app: str, func: str, req_id: str) -> None:
+                        app: str, func: str, req_id: str, *, requested_model: str) -> None:
         from .decisions import DecisionError, decide_legacy
 
         started = time.monotonic()
@@ -1585,7 +1584,7 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
                 **result,
                 "schema": SYSTEM_ONE_RESPONSE_SCHEMA,
                 "id": req_id,
-                "requested_model": clean_model,
+                "requested_model": requested_model,
                 "duration_ms": duration_ms,
                 "residency_state": residency_state,
             },
@@ -1795,8 +1794,13 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         app, func = declared[0] or "subactor-proxy", declared[1] or "decide"
         req_id = f"sysone-{uuid.uuid4().hex[:12]}"
         self._proxy_request_id = req_id
-        if request.offline:
-            self._decide_offline(payload, clean_model, request.timeout, app, func, req_id)
+        from .decisions import native_decision_role
+
+        role = native_decision_role(clean_model, has_audio=bool(payload.get("files")))
+        # The text fallback path cannot interpret audio or guarantee an Omni decision.
+        if request.offline or role == SYSTEM_ONE_OMNI_D1_MODEL:
+            self._decide_offline(payload, role or clean_model, request.timeout, app, func, req_id,
+                                 requested_model=clean_model)
             return
         messages = _build_system_one_messages(payload)
         t0 = time.monotonic()
