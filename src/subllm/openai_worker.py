@@ -229,7 +229,7 @@ def request_body(source: Mapping[str, Any]) -> dict[str, Any]:
         **dict(source["model_parameters"]),
         **dict(source["request_fields"]),
     }
-    if source["provider"] == "openrouter" and "reasoning_effort" in body:
+    if "reasoning_effort" in body and source.get("provider") == "openrouter":
         body["reasoning"] = {"effort": body.pop("reasoning_effort")}
     limit = source.get("max_tokens", body.get("max_tokens"))
     if limit is not None:
