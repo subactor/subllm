@@ -13,7 +13,7 @@ import logging
 import os
 import sqlite3
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -106,8 +106,9 @@ class GatewayCostObserver:
         self.contexts = MappingProxyType(dict(contexts))
         self.tariffs = MappingProxyType(dict(tariffs or {}))
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
+        # Closing any descriptor of an existing database drops this process's SQLite locks.
+        with suppress(FileExistsError):
+            os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
         os.chmod(self.path, 0o600)
         with self._db() as db:
             for sql in (

@@ -22,7 +22,7 @@ import math
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -90,8 +90,9 @@ def _connect(config):
     path = Path(config["state"]).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Create privately before sqlite opens it. No prompts or credentials stored.
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    os.close(fd)
+    # Closing any descriptor of an existing database drops this process's SQLite locks.
+    with suppress(FileExistsError):
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
     db = sqlite3.connect(path, timeout=2)
     db.execute(
         "CREATE TABLE IF NOT EXISTS availability (provider TEXT, model TEXT, format TEXT, status TEXT, "
