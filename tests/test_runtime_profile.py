@@ -374,6 +374,35 @@ def test_decision_receipt_is_bound_to_one_http_exchange(gateway_servers):
     assert (invalid.value.status, invalid.value.receipt_id) == (200, "cd" * 16)
 
 
+def test_openrouter_reasoning_effort_reaches_the_worker_and_preserves_output_limit():
+    from dataclasses import replace
+
+    from subllm.errors import CompletionError
+    from subllm.openai_worker import request_body
+    from subllm.runtime_profile import apply_request_parameters, request_parameter_scope
+    from subllm.types import ResolvedRoute
+
+    model = "deepseek/deepseek-v4.1-flash-1214"
+    route = ResolvedRoute(
+        application="gitev", application_name="GitEv", application_url="", function="chat",
+        provider="openrouter", model=model, priority=1, api_base="", api_key_env="",
+        litellm_model=model, wire_model=model, extra_headers={}, transport="openai-compatible",
+        api_key="", model_parameters={"max_tokens": 64},
+    )
+    with request_parameter_scope({"reasoning_effort": "none", "max_tokens": 128, "seed": 3}):
+        routed = apply_request_parameters(route)
+        with pytest.raises(CompletionError, match="reasoning_effort"):
+            apply_request_parameters(replace(route, provider="ollama"))
+    sent = request_body({
+        "wire_model": model, "provider": "openrouter", "messages": [],
+        "model_parameters": routed.model_parameters, "request_fields": {}, "response_format": None,
+    })
+    assert sent == {"model": model, "messages": [], "reasoning": {"effort": "none"}, "max_tokens": 64, "seed": 3}
+    assert route.model_parameters == {"max_tokens": 64}
+    with pytest.raises(ProfileError, match="reasoning_effort"), request_parameter_scope({"reasoning_effort": []}):
+        pytest.fail("invalid effort reached dispatch")
+
+
 @pytest.mark.parametrize("transport", ["agy-cli", "claude-cli", "cursor-cli", "codex-cli"])
 def test_cli_transports_accept_standard_openai_sampling_parameters_without_aborting(transport):
     from subllm.runtime_profile import apply_request_parameters, request_parameter_scope
