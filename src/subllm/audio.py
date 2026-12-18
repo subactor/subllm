@@ -24,6 +24,16 @@ from .runtime_profile import PARAMETERS, ProfileError, capabilities, validate_pa
 
 MAX_AUDIO_BYTES = 7 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
+_OPENROUTER_SPEECH_URLS = {
+    "stt": "https://openrouter.ai/api/v1/audio/transcriptions",
+    "tts": "https://openrouter.ai/api/v1/audio/speech",
+}
+_OPENROUTER_SPEECH_ERRORS = {
+    401: "SPEECH_PROVIDER_AUTH_FAILED",
+    402: "SPEECH_PROVIDER_BUDGET_REQUIRED",
+    403: "SPEECH_PROVIDER_ACCESS_DENIED",
+    429: "SPEECH_PROVIDER_RATE_LIMITED",
+}
 _MODEL_LOCK = threading.RLock()
 _WHISPER_MODEL = None
 _WHISPER_KEY = None
@@ -175,6 +185,8 @@ def _select_engine(role, payload, options):
     elif engine == "remote":
         options = {k: v for k, v in options.items() if k in _NODE_OPTIONS[role] or k == "timeout"}
         model = os.environ.get("SUBLLM_" + role.upper() + "_MODEL", "").strip() or model
+    elif engine == "vosk" and explicit is None:
+        model = os.environ.get("SUBLLM_STT_MODEL", "").strip() or model
     return engine, model, options
 
 
@@ -292,13 +304,17 @@ def _audio(payload):
 
 
 def _vosk_pcm(raw, media_type):
+    container = {"audio/wav": "wav", "audio/x-wav": "wav", "audio/ogg": "ogg", "audio/webm": "matroska"}[media_type]
+    return _decode_speech_pcm(raw, container)
+
+
+def _decode_speech_pcm(raw, container):
     try:
         import av
     except ImportError:
-        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Vosk audio conversion requires PyAV", 503) from None
+        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Speech audio conversion requires PyAV", 503) from None
 
     pcm = bytearray()
-    container = {"audio/wav": "wav", "audio/x-wav": "wav", "audio/ogg": "ogg", "audio/webm": "matroska"}[media_type]
     try:
         with av.open(io.BytesIO(raw), mode="r", format=container) as clip:
             resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
@@ -366,7 +382,7 @@ def transcribe(payload):
     if engine == "remote":
         return _node_transcribe(model, raw, media_type, options, timeout)
     if engine == "vosk":
-        return _vosk_transcribe(payload["model"], raw, media_type, options)
+        return _vosk_transcribe(model, raw, media_type, options)
     path = _model_path(payload.get("model"), "stt")
     device = options.pop("device", "auto")
     compute = options.pop("compute_type", "int8")
@@ -475,8 +491,12 @@ class _NoRedirect(HTTPRedirectHandler):
         raise URLError("Speech provider redirects are forbidden")
 
 
+def _speech_url(role):
+    return os.environ.get("SUBLLM_" + role.upper() + "_URL", "").strip()
+
+
 def _remote_request(role, data, content_type, timeout):
-    url = os.environ.get("SUBLLM_" + role.upper() + "_URL")
+    url = _speech_url(role)
     if not url:
         raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Remote speech provider is not configured", 503)
     headers = {"Content-Type": content_type}
@@ -487,7 +507,14 @@ def _remote_request(role, data, content_type, timeout):
     try:
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout) as response:
             raw = response.read(MAX_AUDIO_BYTES + 1)
-    except (HTTPError, URLError, OSError, TimeoutError):
+    except HTTPError as error:
+        with error:
+            code = _OPENROUTER_SPEECH_ERRORS.get(error.code) if url == _OPENROUTER_SPEECH_URLS[role] else None
+            if code:
+                status = 429 if error.code == 429 else 503
+                raise SpeechError(code, "OpenRouter refused speech inference", status) from None
+        raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Remote speech inference could not be confirmed", 503) from None
+    except (URLError, OSError, TimeoutError):
         raise SpeechError("SPEECH_BACKEND_UNAVAILABLE", "Remote speech inference could not be confirmed", 503) from None
     if len(raw) > MAX_AUDIO_BYTES:
         raise SpeechError("SPEECH_RESPONSE_INVALID", "Remote speech response exceeds the size limit", 502)
@@ -497,8 +524,18 @@ def _remote_request(role, data, content_type, timeout):
 def _remote_transcribe(model, audio, media_type, options, timeout):
     if set(options) - {"language", "temperature", "initial_prompt"}:
         raise SpeechError("SPEECH_PARAMETER_INVALID", "Unsupported remote STT parameters")
-    boundary = "subllm-" + uuid.uuid4().hex
     extension = {"audio/webm": "webm", "audio/ogg": "ogg"}.get(media_type, "wav")
+    if _speech_url("stt") == _OPENROUTER_SPEECH_URLS["stt"]:
+        if "initial_prompt" in options:
+            raise SpeechError("SPEECH_PARAMETER_INVALID", "OpenRouter STT does not support a portable initial prompt")
+        if options.get("language"):
+            options["language"] = options["language"].replace("_", "-").split("-", 1)[0].lower()
+        body = {"model": model, "input_audio": {"data": base64.b64encode(audio).decode(), "format": extension},
+                **options}
+        raw = _remote_request("stt", json.dumps(body).encode(), "application/json", timeout)
+        return _transcription_response(model, raw)
+
+    boundary = "subllm-" + uuid.uuid4().hex
     fields = {"model": model, **options}
     if "initial_prompt" in fields:
         fields["prompt"] = fields.pop("initial_prompt")
@@ -515,6 +552,10 @@ def _remote_transcribe(model, audio, media_type, options, timeout):
     )
     parts.append(f"--{boundary}--\r\n".encode())
     raw = _remote_request("stt", b"".join(parts), "multipart/form-data; boundary=" + boundary, timeout)
+    return _transcription_response(model, raw)
+
+
+def _transcription_response(model, raw):
     try:
         result = json.loads(raw)
         if not isinstance(result.get("text"), str):
@@ -535,8 +576,11 @@ def _remote_synthesize(model, text, options, timeout):
         raise SpeechError("SPEECH_PARAMETER_INVALID", "Unsupported remote TTS parameters")
     options.pop("language", None)
     options.pop("format", None)
-    body = {"model": model, "input": text, "response_format": "wav", **options}
+    openrouter = _speech_url("tts") == _OPENROUTER_SPEECH_URLS["tts"]
+    body = {"model": model, "input": text, "response_format": "mp3" if openrouter else "wav", **options}
     raw = _remote_request("tts", json.dumps(body).encode(), "application/json", timeout)
+    if openrouter:
+        raw = _openrouter_wav(raw)
     try:
         with wave.open(io.BytesIO(raw)) as clip:
             if not clip.getnframes():
@@ -551,6 +595,22 @@ def _remote_synthesize(model, text, options, timeout):
         "media_type": "audio/wav",
         "audio_base64": base64.b64encode(raw).decode(),
     }
+
+
+def _openrouter_wav(raw):
+    try:
+        pcm = _decode_speech_pcm(raw, "mp3")
+    except SpeechError as error:
+        if error.code == "SPEECH_BACKEND_UNAVAILABLE":
+            raise
+        raise SpeechError("SPEECH_RESPONSE_INVALID", "OpenRouter TTS did not return valid MP3", 502) from None
+    output = io.BytesIO()
+    with wave.open(output, "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(16000)
+        clip.writeframes(pcm)
+    return output.getvalue()
 
 
 def _node_endpoint(role):
