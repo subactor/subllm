@@ -190,9 +190,42 @@ def _normalize_system_one_probabilities(
     return probabilities, answers
 
 
+def _system_one_answer_schema(questions: Any) -> dict[str, Any] | None:
+    """JSON Schema for the answer shape ``normalize_system_one_decision`` accepts, or None if it cannot be built."""
+    answers: dict[str, Any] = {}
+    probabilities: dict[str, Any] = {}
+    for question in questions if isinstance(questions, Sequence) and not isinstance(questions, (str, bytes)) else ():
+        identity = _question_identity(question)
+        if identity is None:
+            return None
+        q_id, q_type = identity
+        options, _ = _normalize_question_options(question.get("options"), q_type)
+        if not options:
+            return None
+        answers[q_id] = {"type": "string", "enum": options}
+        # Small models often give one number here instead of a value for each option.
+        probabilities[q_id] = {
+            "type": "object", "properties": {option: {"type": "number"} for option in options},
+            "required": options, "additionalProperties": False,
+        }
+    if not answers:
+        return None
+    return {
+        "type": "object",
+        "properties": {
+            "answers": {"type": "object", "properties": answers, "required": list(answers),
+                        "additionalProperties": False},
+            "probabilities": {"type": "object", "properties": probabilities, "additionalProperties": False},
+        },
+        "required": ["answers"],
+        "additionalProperties": False,
+    }
+
+
 def _build_system_one_messages(payload: Mapping[str, Any]) -> list[dict[str, str]]:
     """Build compact JSON-constrained messages for a System One decision request."""
-    state = payload.get("state") if isinstance(payload.get("state"), Mapping) else {}
+    state = payload.get("state")
+    state = dict(state) if isinstance(state, Mapping) else state if state is not None else {}
     raw_questions = payload.get("questions") if isinstance(payload.get("questions"), Sequence) else []
     compact_questions: list[dict[str, Any]] = []
     for q in raw_questions:
@@ -215,7 +248,7 @@ def _build_system_one_messages(payload: Mapping[str, Any]) -> list[dict[str, str
         "mapping each question id to a probability distribution over its options."
     )
     user_payload = {
-        "state": dict(state),
+        "state": state,
         "questions": compact_questions,
     }
     return [
