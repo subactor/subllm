@@ -1202,6 +1202,11 @@ def request_parameter_scope(payload):
     values = validate_parameters("llm", values)
     if set(values) & {"top_k", "context_size", "repeat_penalty"}:
         raise ProfileError("Native context/top-k/repetition controls require the Ollama API")
+    if "reasoning_effort" in payload:
+        effort = payload["reasoning_effort"]
+        if not isinstance(effort, str) or effort not in ("none", "minimal", "low", "medium", "high", "xhigh"):
+            raise ProfileError("Unsupported reasoning_effort")
+        values["reasoning_effort"] = effort
     with _bind_request_parameters(values):
         yield
 
@@ -1249,6 +1254,8 @@ def _supported_parameters_for_route(route):
     if route.provider in _OLLAMA_NATIVE_PROVIDERS and route.transport in {"ollama", "openai-compatible"}:
         return _OPENAI_SAMPLING_PARAMETERS | _OLLAMA_NATIVE_PARAMETERS
     if route.transport == "openai-compatible":
+        if route.provider == "openrouter":
+            return _OPENAI_SAMPLING_PARAMETERS | {"reasoning_effort"}
         return _OPENAI_SAMPLING_PARAMETERS
     if route.transport in {"anthropic", "gemini-sdk"}:
         return {"temperature", "top_p", "max_tokens"}
