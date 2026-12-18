@@ -199,6 +199,13 @@ _BASE_MODELS = MappingProxyType(
                 wire_model="deepseek/deepseek-v4.1-flash-1017")),
             vision=True,
         ),
+        "deepseek-v4.1-flash-1214": ModelSpec(
+            id="deepseek-v4.1-flash-1214",
+            providers=_provider_models(openrouter=ProviderModelSpec(
+                litellm_model="openrouter/deepseek/deepseek-v4.1-flash-1214",
+                wire_model="deepseek/deepseek-v4.1-flash-1214")),
+            vision=True,
+        ),
         "deepseek-v4-pro": ModelSpec(
             id="deepseek-v4-pro",
             providers=_provider_models(
