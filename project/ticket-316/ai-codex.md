@@ -1,0 +1,1 @@
+SESSION_EXECUTION_AUTHORIZATION 2026-12-18. The operator asked for sequential task delivery with Koru through api.oqllm.com on OpenRouter DeepSeek 1214. This ticket covers the SubLLM catalog and its offline regression tests. Independent publication and deployment remain separate.
