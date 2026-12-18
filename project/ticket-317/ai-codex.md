@@ -1,0 +1,1 @@
+SESSION_EXECUTION_AUTHORIZATION under the owner's request to repair, expand and test OQLLM API voice routing. Use existing scoped credentials through Lockerless and only synthetic Polish test data. Source changes and local testing are authorized.
