@@ -47,7 +47,7 @@ from .policy_config import is_local_only_route, load_policy_config, resolve_atte
 from .provider_order import routing_provider_order
 from .proxy_decide import SYSTEM_ONE_REQUEST_SCHEMA as SYSTEM_ONE_REQUEST_SCHEMA
 from .proxy_decide import SYSTEM_ONE_RESPONSE_SCHEMA as SYSTEM_ONE_RESPONSE_SCHEMA
-from .proxy_decide import StrictDecisionError, normalize_system_one_decision
+from .proxy_decide import StrictDecisionError, _system_one_answer_schema, normalize_system_one_decision
 from .proxy_decide import _build_ollama_d1_questions as _build_ollama_d1_questions
 from .proxy_decide import _build_system_one_messages as _build_system_one_messages
 from .proxy_decide import _extract_json_object as _extract_json_object
@@ -266,7 +266,7 @@ def _ollama_system_one_body(ollama_model: str, messages: Sequence[Mapping[str, A
         "messages": [dict(m) for m in messages],
         "stream": False,
         "think": False,
-        "format": "json",
+        "format": _system_one_answer_schema((request_payload or {}).get("questions")) or "json",
         "options": {"temperature": max(0.0, float(temperature)), "num_predict": 256},
     }
     if request_payload is not None and request_payload.get("keep_alive") is not None:
