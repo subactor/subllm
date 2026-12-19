@@ -12,7 +12,7 @@ import uuid
 import weakref
 from collections import deque
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -246,8 +246,9 @@ class InteractionStore:
                 raise OSError("Archive symlinks are forbidden")
             if self.directory.stat().st_mode & 0o077:
                 raise OSError("Archive directory must be private (0700)")
-            fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            os.close(fd)
+            # Closing any descriptor of an existing database drops this process's SQLite locks.
+            with suppress(FileExistsError):
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600))
             if path.stat().st_mode & 0o077:
                 raise OSError("Archive file must be private (0600)")
         elif not path.exists():

@@ -141,26 +141,25 @@ def _write_state(path: Path, state: dict[str, _ProviderHealth]) -> None:
             temporary.unlink()
 
 
+def _open_private_lock(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_CREAT, 0o600)
+
+
 def _with_persisted_state(mutator=None, *, environ=None) -> dict[str, _ProviderHealth]:
     path = _state_path(environ)
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock_path = path.with_name(f"{path.name}.lock")
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            with os.fdopen(descriptor, "r+") as lock:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-                state = _read_state(path)
-                if mutator is not None:
-                    mutator(state)
-                    _write_state(path, state)
-                _FALLBACK_HEALTH.pop(path, None)
-                return state
-        finally:
-            # fdopen owns and closes the descriptor on the normal path.  This
-            # branch handles only failures before the context manager starts.
-            with contextlib.suppress(OSError):
-                os.close(descriptor)
+        # The file object is the only owner. A second close here could hit a
+        # descriptor that another thread has opened in the meantime.
+        with open(lock_path, "r+", opener=_open_private_lock) as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            state = _read_state(path)
+            if mutator is not None:
+                mutator(state)
+                _write_state(path, state)
+            _FALLBACK_HEALTH.pop(path, None)
+            return state
     except OSError:
         # Provider health is a routing optimization, not an authority source.
         # A read-only or temporarily unavailable state directory must not make

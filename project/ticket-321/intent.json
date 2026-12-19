@@ -1,0 +1,28 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-321",
+  "summary": "Stop closing file descriptors that belong to other threads",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-321/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/adaptive.py",
+    "src/subllm/health.py",
+    "src/subllm/interaction_store.py",
+    "src/subllm/kpi_usage.py",
+    "tests/test_descriptor_ownership.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
