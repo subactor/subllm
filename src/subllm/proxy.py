@@ -13,7 +13,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import metadata
@@ -40,7 +40,13 @@ from .errors import (
     InvalidResponseContractError,
     SubLLMError,
 )
-from .health import order_with_last_resort, record_failure, record_success
+from .health import (
+    order_with_last_resort,
+    record_failure,
+    record_success,
+    response_output_chars,
+    success_degradation,
+)
 from .openrouter_routing import apply_parameters
 from .policy import MODELS, PROVIDERS, ROUTES
 from .policy_config import is_local_only_route, load_policy_config, resolve_attempt_timeout
@@ -939,7 +945,8 @@ def _complete_adaptive(adaptive_policy: Any, model_id: str, messages: Sequence[M
         build_routes=lambda model: _build_model_resolved_routes(model, application, function, environ=environ),
         invoke=adaptive_invoke, timeout_seconds=timeout_seconds,
         response_format=response_format, request_id=request_id, environ=environ,
-        minimum_class=adaptive_policy.get("routes", {}).get(f"{application}/{function}"))
+        minimum_class=adaptive_policy.get("routes", {}).get(f"{application}/{function}"),
+        function=function)
 
 
 def _complete_model_direct(
@@ -997,6 +1004,7 @@ def _complete_model_direct(
         raise CompletionError(f"no available provider with valid credentials for model '{model_id}'")
     routes = supported_routes(routes)
     execution = runtime_policy.execution
+    primary_provider = routes[0].provider if routes else None
     routes = order_with_last_resort(routes) if execution.failover_enabled else routes[:1]
     if not routes:
         raise CompletionError(f"all providers cooling down for model '{model_id}'")
@@ -1027,8 +1035,20 @@ def _complete_model_direct(
             if not execution.failover_enabled:
                 raise CompletionError(str(exc)) from exc
             continue
-        record_success(route.provider, latency_seconds=time.monotonic() - attempt_started, policy=execution)
-        return response
+        health_receipt = record_success(
+            route.provider,
+            latency_seconds=time.monotonic() - attempt_started,
+            policy=execution,
+            function=function,
+            output_chars=response_output_chars(response),
+        )
+        degradation = success_degradation(
+            health_receipt,
+            primary_provider=primary_provider,
+            actual_provider=route.provider,
+            primary_attempted=primary_provider in failed_providers,
+        )
+        return replace(response, degradation=degradation) if degradation is not None else response
 
     raise CompletionError(f"all candidates failed for model '{model_id}'") from last_error
 
@@ -1073,6 +1093,8 @@ def _write_proxy_receipt(
             "finish_reason": response.finish_reason,
             "status": "SUCCESS",
         }
+        if response.degradation:
+            receipt["degradation"] = response.degradation
         (receipts_dir / filename).write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     except Exception:
         pass
@@ -1766,6 +1788,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
         }
         if ticket:
             extra_headers["X-Subactor-Ticket"] = ticket
+        if response.degradation:
+            extra_headers["X-Subactor-Degraded"] = response.degradation
         self._json(
             200,
             {
@@ -2024,6 +2048,8 @@ class SubLLMProxyHandler(BaseHTTPRequestHandler):
             headers["X-Subactor-Applied-Parameters"] = ",".join(sorted(applied_parameters))
         if ticket:
             headers["X-Subactor-Ticket"] = ticket
+        if response.degradation:
+            headers["X-Subactor-Degraded"] = response.degradation
         return headers
 
     def _run_with_ollama_options(self, payload: Mapping[str, Any], forward_path: str, handler_fn: Any) -> None:

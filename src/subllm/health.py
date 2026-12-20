@@ -43,6 +43,67 @@ _STATE_FILE_ENV = "SUBLLM_HEALTH_STATE_FILE"
 _PROVIDER = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 UNCREDITED_REASONS = frozenset({"http_401", "http_402", "http_403", "quota_exhausted"})
+CODE_GENERATION_FUNCTIONS = frozenset({
+    "autofix",
+    "code-edit",
+    "developer",
+    "generate",
+    "oql-generation",
+    "process-editor",
+    "program-generation",
+    "refactor",
+    "repair",
+    "repair-plan",
+    "repair-proposal",
+    "voice-programming",
+})
+_SLOW_RESPONSE_OUTPUT_CHARS_PER_SECOND = 200.0
+
+
+def effective_slow_response_seconds(
+    policy: ExecutionPolicyConfig,
+    *,
+    function: str | None = None,
+    output_chars: int = 0,
+) -> float | None:
+    """Return the slow-response cooldown threshold, or None for code-generation calls."""
+    if isinstance(function, str) and function.strip().lower() in CODE_GENERATION_FUNCTIONS:
+        return None
+    extra = max(0, output_chars) / _SLOW_RESPONSE_OUTPUT_CHARS_PER_SECOND
+    return policy.slow_response_seconds + extra
+
+
+def response_output_chars(response: Any) -> int:
+    """Estimate output size in characters from content, tool calls, and token usage."""
+    content_len = len(getattr(response, "content", "") or "")
+    tool_calls = getattr(response, "tool_calls", ()) or ()
+    tool_len = sum(len(json.dumps(call, ensure_ascii=False, sort_keys=True, default=str)) for call in tool_calls)
+    usage = getattr(response, "usage", None) or {}
+    tokens = usage.get("completion_tokens")
+    if not isinstance(tokens, int) or isinstance(tokens, bool) or tokens <= 0:
+        tokens = usage.get("output_tokens")
+    token_chars = tokens * 4 if (isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0) else 0
+    return max(content_len + tool_len, token_chars)
+
+
+def success_degradation(
+    receipt: Any,
+    *,
+    primary_provider: str | None = None,
+    actual_provider: str | None = None,
+    primary_attempted: bool = False,
+) -> str | None:
+    """Return a caller-facing degradation reason when a response was slowed or fell back."""
+    if isinstance(receipt, ProviderHealthReceipt) and receipt.status == "degraded" and receipt.reason:
+        return receipt.reason
+    if (
+        primary_provider is not None
+        and actual_provider is not None
+        and actual_provider != primary_provider
+        and not primary_attempted
+    ):
+        return f"cooldown_fallback:{primary_provider}"
+    return None
 
 
 def _clock() -> float:
@@ -283,21 +344,35 @@ def record_success(
     policy: ExecutionPolicyConfig,
     now: float | None = None,
     environ: Mapping[str, str] | None = None,
-) -> None:
+    function: str | None = None,
+    output_chars: int = 0,
+) -> ProviderHealthReceipt:
+    """Record a successful completion and return the updated provider health receipt."""
     observed_at = _clock() if now is None else now
+    threshold = effective_slow_response_seconds(policy, function=function, output_chars=output_chars)
     with _LOCK:
         def update(state: dict[str, _ProviderHealth]) -> None:
             entry = state.setdefault(provider, _ProviderHealth())
             entry.consecutive_failures = 0
             entry.last_latency_ms = max(0, min(3_600_000, round(latency_seconds * 1000)))
-            if latency_seconds >= policy.slow_response_seconds:
+            if threshold is not None and latency_seconds >= threshold:
                 entry.cooldown_until = observed_at + policy.cooldown_seconds
                 entry.reason = "slow_response"
             else:
                 entry.cooldown_until = 0.0
                 entry.reason = ""
 
-        _replace_memory(_with_persisted_state(update, environ=environ))
+        persisted = _with_persisted_state(update, environ=environ)
+        _replace_memory(persisted)
+        entry = persisted[provider]
+        return ProviderHealthReceipt(
+            provider=provider,
+            status="degraded" if entry.cooldown_until > observed_at else "healthy",
+            consecutive_failures=entry.consecutive_failures,
+            cooldown_remaining_seconds=max(0.0, entry.cooldown_until - observed_at),
+            last_latency_ms=entry.last_latency_ms,
+            reason=entry.reason,
+        )
 
 
 def provider_health(*, now: float | None = None,
@@ -328,4 +403,12 @@ def reset_provider_health(*, environ: Mapping[str, str] | None = None) -> None:
             path.unlink(missing_ok=True)
 
 
-__all__ = ["ProviderHealthReceipt", "provider_health", "reset_provider_health"]
+__all__ = [
+    "CODE_GENERATION_FUNCTIONS",
+    "ProviderHealthReceipt",
+    "effective_slow_response_seconds",
+    "provider_health",
+    "reset_provider_health",
+    "response_output_chars",
+    "success_degradation",
+]

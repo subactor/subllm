@@ -1099,3 +1099,77 @@ def test_truncated_reasoning_fails_over_to_next_provider(monkeypatch) -> None:
     receipt = next(row for row in provider_health() if row.provider == "openrouter")
     assert receipt.reason == "truncated"
     assert receipt.status == "degraded"
+
+
+def test_complete_code_edit_slow_success_keeps_primary_healthy(monkeypatch, tmp_path) -> None:
+    providers: list[str] = []
+    now = [100.0]
+
+    def fake_monotonic() -> float:
+        return now[0]
+
+    def slow_worker(request, **_kwargs):
+        providers.append(request["provider"])
+        now[0] += 15.0
+        return _worker_success("patched")
+
+    monkeypatch.setattr(client_routes.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(client_workers, "_run_openai_worker", slow_worker)
+    env = {
+        "SUBLLM_HEALTH_STATE_FILE": str(tmp_path / "codegen-health.json"),
+        "SUBLLM_SLOW_RESPONSE_SECONDS": "10",
+        "SUBLLM_PROVIDER_ORDER": "zai,openrouter",
+        "ZAI_API_KEY": "id.secret",
+        "OPENROUTER_API_KEY": "test-sk-or-v1-testkey",
+    }
+
+    first = complete("onedev-agent", "code-edit", [{"role": "user", "content": "patch"}],
+                     timeout_seconds=60, environ=env)
+    assert first.provider == "zai"
+    assert first.degradation is None
+    assert provider_health(environ=env)[0].status == "healthy"
+
+    second = complete("onedev-agent", "code-edit", [{"role": "user", "content": "patch2"}],
+                      timeout_seconds=60, environ=env)
+    assert second.provider == "zai"
+    assert second.degradation is None
+    assert providers == ["zai", "zai"]
+
+
+def test_complete_surfaces_slow_response_and_cooldown_fallback_degradation(monkeypatch, tmp_path) -> None:
+    providers: list[str] = []
+    now = [100.0]
+
+    def fake_monotonic() -> float:
+        return now[0]
+
+    def worker(request, **_kwargs):
+        providers.append(request["provider"])
+        if request["provider"] == "zai":
+            now[0] += 15.0
+        else:
+            now[0] += 0.2
+        return _worker_success("ok")
+
+    monkeypatch.setattr(client_routes.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(client_workers, "_run_openai_worker", worker)
+    env = {
+        "SUBLLM_HEALTH_STATE_FILE": str(tmp_path / "semantic-health.json"),
+        "SUBLLM_SLOW_RESPONSE_SECONDS": "10",
+        "SUBLLM_PROVIDER_ORDER": "zai,openrouter",
+        "ZAI_API_KEY": "id.secret",
+        "OPENROUTER_API_KEY": "test-sk-or-v1-testkey",
+    }
+
+    first = complete("todo2code", "semantic", [{"role": "user", "content": "classify"}],
+                     timeout_seconds=60, environ=env)
+    assert first.provider == "zai"
+    assert first.degradation == "slow_response"
+    zai = next(row for row in provider_health(environ=env) if row.provider == "zai")
+    assert zai.status == "degraded" and zai.reason == "slow_response"
+
+    second = complete("todo2code", "semantic", [{"role": "user", "content": "classify2"}],
+                      timeout_seconds=60, environ=env)
+    assert second.provider == "openrouter"
+    assert second.degradation == "cooldown_fallback:zai"
+    assert providers == ["zai", "openrouter"]
