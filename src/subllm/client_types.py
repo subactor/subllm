@@ -48,6 +48,7 @@ class CompletionResponse:
     generation: GenerationUsage | None = None
     cache: CompletionCacheReceipt | None = None
     tool_calls: tuple[Mapping[str, Any], ...] = ()
+    degradation: str | None = None
 
 
 @dataclass(frozen=True)

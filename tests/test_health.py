@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from subllm import (
     ExecutionPolicyConfig,
     available_routes,
@@ -331,3 +333,45 @@ def test_last_resort_prefers_fewer_consecutive_failures_over_thrashing_providers
 
     probed = order_with_last_resort(routes, now=106.0)
     assert [route.provider for route in probed] == ["openrouter", "zai", "zai", "zai"]
+
+
+@pytest.mark.parametrize("function", ["code-edit", "repair", "generate", "refactor"])
+def test_slow_success_for_code_generation_function_does_not_cooldown_provider(function: str) -> None:
+    receipt = record_success(
+        "zai",
+        latency_seconds=90.0,
+        policy=_POLICY,
+        now=100.0,
+        function=function,
+    )
+
+    assert receipt.status == "healthy"
+    assert receipt.reason == ""
+    assert receipt.cooldown_remaining_seconds == 0.0
+    assert order_by_health(_routes(), now=101.0)[0].provider == "zai"
+
+
+def test_slow_success_scales_threshold_with_output_chars() -> None:
+    scaled = record_success(
+        "zai",
+        latency_seconds=25.0,
+        policy=_POLICY,
+        now=100.0,
+        function="chat",
+        output_chars=4000,
+    )
+    assert scaled.status == "healthy"
+    assert scaled.reason == ""
+    assert scaled.cooldown_remaining_seconds == 0.0
+
+    tiny = record_success(
+        "zai",
+        latency_seconds=25.0,
+        policy=_POLICY,
+        now=100.0,
+        function="chat",
+        output_chars=100,
+    )
+    assert tiny.status == "degraded"
+    assert tiny.reason == "slow_response"
+    assert tiny.cooldown_remaining_seconds == 60.0

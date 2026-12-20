@@ -1,0 +1,31 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-322",
+  "summary": "Avoid slow-response cooldown on code-generation successes and surface degradation",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-322/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/adaptive.py",
+    "src/subllm/client_routes.py",
+    "src/subllm/client_types.py",
+    "src/subllm/health.py",
+    "src/subllm/proxy.py",
+    "tests/test_client.py",
+    "tests/test_health.py",
+    "tests/test_proxy.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

@@ -28,7 +28,14 @@ from pathlib import Path
 
 from .client_types import CompletionAttempt, _RetryableAttemptError
 from .errors import PROVIDER_CHAIN_EXHAUSTED_CODE, CompletionError
-from .health import order_with_last_resort, provider_health, record_failure, record_success
+from .health import (
+    order_with_last_resort,
+    provider_health,
+    record_failure,
+    record_success,
+    response_output_chars,
+    success_degradation,
+)
 
 LEVELS = {"any": 0, "fast": 1, "balanced": 2, "strong": 3}
 
@@ -247,6 +254,7 @@ def execute(
     cwd=None,
     environ=None,
     minimum_class=None,
+    function=None,
 ):
     """Use actual requests in compatible-class priority order, sharing cooldowns.
 
@@ -357,9 +365,17 @@ def execute(
             continue
         duration = time.monotonic() - started
         _save(config, route, fmt, "ok", duration)
-        record_success(route.provider, latency_seconds=duration, policy=execution, environ=environ)
+        health_receipt = record_success(
+            route.provider,
+            latency_seconds=duration,
+            policy=execution,
+            environ=environ,
+            function=function,
+            output_chars=response_output_chars(response),
+        )
         attempts.append(CompletionAttempt(route.provider, route.wire_model, "success", round(duration * 1000)))
-        return replace(response, attempts=tuple(attempts))
+        degradation = success_degradation(health_receipt)
+        return replace(response, attempts=tuple(attempts), degradation=degradation)
     summary = ", ".join(f"{a.provider}/{a.model}:{a.outcome}" for a in attempts) or "cached cooldown or elapsed budget"
     raise CompletionError(
         f"no available class-compatible working API/model within the request budget: {summary}",

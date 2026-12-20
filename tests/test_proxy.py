@@ -1385,3 +1385,57 @@ def test_typed_omni_preserves_requested_role_and_reports_actual_model(proxy_serv
     })
     assert status == 200 and body["requested_model"] == "decision-omni"
     assert headers["X-Subactor-Model"] == body["model"] == "d1-omni:2b"
+
+
+def test_completion_headers_emit_degraded_only_when_present():
+    degraded = CompletionResponse("ok", "openrouter", "glm-5.3", {}, "stop", degradation="cooldown_fallback:zai")
+    headers = proxy.SubLLMProxyHandler._completion_headers(degraded, 42, None)
+    assert headers["X-Subactor-Degraded"] == "cooldown_fallback:zai"
+
+    healthy = CompletionResponse("ok", "zai", "glm-5.3", {}, "stop")
+    healthy_headers = proxy.SubLLMProxyHandler._completion_headers(healthy, 42, None)
+    assert "X-Subactor-Degraded" not in healthy_headers
+
+
+def test_complete_model_direct_keeps_code_generation_healthy_and_surfaces_slow_chat(monkeypatch, tmp_path):
+    from subllm import provider_health
+
+    monkeypatch.setenv("SUBLLM_HEALTH_STATE_FILE", str(tmp_path / "proxy-health.json"))
+    monkeypatch.setenv("SUBLLM_SLOW_RESPONSE_SECONDS", "10")
+    monkeypatch.setenv("ZAI_API_KEY", "id.secret")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-sk-or-v1-testkey")
+
+    now = [100.0]
+
+    def fake_monotonic():
+        return now[0]
+
+    def slow_route(route, messages, **_kwargs):
+        now[0] += 25.0
+        return CompletionResponse("patched", route.provider, route.wire_model, {"output_tokens": 5}, "stop")
+
+    monkeypatch.setattr(proxy.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(proxy, "_complete_route", slow_route)
+
+    codegen_reply = proxy._complete_model_direct(
+        "glm-5.3",
+        [{"role": "user", "content": "edit"}],
+        application="onedev-agent",
+        function="code-edit",
+    )
+    assert codegen_reply.provider == "zai"
+    assert codegen_reply.degradation is None
+    receipt = next(item for item in provider_health() if item.provider == "zai")
+    assert receipt.status == "healthy"
+
+    chat_reply = proxy._complete_model_direct(
+        "glm-5.3",
+        [{"role": "user", "content": "hi"}],
+        application="subactor-proxy",
+        function="chat",
+    )
+    assert chat_reply.provider == "zai"
+    assert chat_reply.degradation == "slow_response"
+    degraded_receipt = next(item for item in provider_health() if item.provider == "zai")
+    assert degraded_receipt.status == "degraded"
+    assert degraded_receipt.reason == "slow_response"

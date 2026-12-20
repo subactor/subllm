@@ -31,7 +31,13 @@ from .errors import (
     CursorRunError,
 )
 from .generation import GenerationBudget, GenerationLimits, generation_attempt, generation_scope
-from .health import order_with_last_resort, record_failure, record_success
+from .health import (
+    order_with_last_resort,
+    record_failure,
+    record_success,
+    response_output_chars,
+    success_degradation,
+)
 from .interaction_context import ACTIVE_ARCHIVE, begin_attempt, finish_attempt
 from .policy_config import is_local_only_route, load_policy_config, resolve_attempt_timeout
 from .quality import ResponseValidator, validate_response
@@ -431,7 +437,8 @@ def _complete(
             build_routes=lambda model: _build_model_resolved_routes(model, application, function, environ=environment),
             invoke=adaptive_invoke,
             timeout_seconds=timeout_seconds,
-            response_format=response_format, request_id=request_id, cwd=Path(cwd) if cwd else None, environ=environment)
+            response_format=response_format, request_id=request_id, cwd=Path(cwd) if cwd else None,
+            environ=environment, function=function)
     if local_only:
         routes = _select_local_only_routes(
             application, function, model=model, environ=environ, credentials=credentials, pre_routes=_routes,
@@ -447,6 +454,7 @@ def _complete(
     routes = _requested_model_routes(supported_routes(routes), model)
     execution = runtime_policy.execution
     timeout_environment = merged_environment(environ=environ)
+    primary_provider = routes[0].provider if routes else None
     routes = order_with_last_resort(routes, environ=timeout_environment) if execution.failover_enabled else routes[:1]
     if not routes:
         raise CompletionError(
@@ -520,9 +528,21 @@ def _complete(
             continue
         duration = time.monotonic() - attempt_started
         attempts.append(CompletionAttempt(route.provider, route.wire_model, "success", round(duration * 1000)))
-        record_success(route.provider, latency_seconds=duration, policy=execution,
-                       environ=timeout_environment)
-        return replace(response, attempts=tuple(attempts))
+        health_receipt = record_success(
+            route.provider,
+            latency_seconds=duration,
+            policy=execution,
+            environ=timeout_environment,
+            function=function,
+            output_chars=response_output_chars(response),
+        )
+        degradation = success_degradation(
+            health_receipt,
+            primary_provider=primary_provider,
+            actual_provider=route.provider,
+            primary_attempted=any(attempt.provider == primary_provider for attempt in attempts[:-1]),
+        )
+        return replace(response, attempts=tuple(attempts), degradation=degradation)
 
     summary = ", ".join(
         f"{attempt.provider}/{attempt.model}:{attempt.outcome}" for attempt in attempts
