@@ -2,7 +2,7 @@ name: Publish
 
 # Tag-bound PyPI Trusted Publishing (OIDC) and matching GitHub Release workflow
 # for subactor-subllm (Refs subactor/subllm#20). No long-lived PyPI API tokens
-# are stored in this repository; publication fails closed if subactor-procache
+# are stored in this repository; publication fails closed if procache
 # is absent on the target index or the 5/day publication cap is reached.
 
 on:

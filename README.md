@@ -237,11 +237,8 @@ python -m pip install --group dev -e '.[test]'
 ./scripts/verify
 ```
 
-The `dev` dependency group installs Procache from its approved immutable Git
-revision. Published `cache` and `test` extras require `subactor-procache==0.1.0`
-from the configured package index; the development group supports local and CI
-installation while that distribution is awaiting publication. Base installation
-does not require Procache.
+The `cache` extra requires `procache==0.2.0` from PyPI (reused by `test` via
+`subactor-subllm[cache]`). Base installation does not require Procache.
 
 See `docs/architecture.md`, `docs/operations.md` and
 `docs/runtime-failover.md`.
