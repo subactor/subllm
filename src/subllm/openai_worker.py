@@ -24,6 +24,7 @@ with suppress(Exception):
 HTTP_SAFETY_PROFILE = "bounded-no-proxy-no-redirect-v1"
 MAX_OPENAI_WORKER_REQUEST_BYTES = 4_000_000
 MAX_OPENAI_RESPONSE_BYTES = 1_000_000
+MAX_WORKER_MESSAGES = 1024
 
 
 def _request(source: Any, *, transports=frozenset({"openai-compatible"}),
@@ -83,10 +84,10 @@ def _request(source: Any, *, transports=frozenset({"openai-compatible"}),
     messages = source.get("messages")
     if (
         not isinstance(messages, list)
-        or not 1 <= len(messages) <= 128
+        or not 1 <= len(messages) <= MAX_WORKER_MESSAGES
         or any(not isinstance(message, Mapping) for message in messages)
     ):
-        raise CompletionError("OpenAI worker messages must contain 1 to 128 objects")
+        raise CompletionError(f"OpenAI worker messages must contain 1 to {MAX_WORKER_MESSAGES} objects")
     for field in ("model_parameters", "request_fields", "extra_headers"):
         if not isinstance(source.get(field), Mapping):
             raise CompletionError(f"OpenAI worker {field} must be an object")

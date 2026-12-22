@@ -6,7 +6,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from subllm import CompletionError, openai_worker
+from subllm import CompletionError, client_cli, openai_worker
 
 
 @pytest.mark.parametrize("code", ["credit_balance_exhausted", "insufficient_quota",
@@ -260,3 +260,25 @@ def test_execute_handles_reasoning_truncation(monkeypatch) -> None:
     assert result["retryable"] is True
     assert "120 tokens" in result["message"]
     assert result["usage"]["total_tokens"] == 128
+
+
+def test_openai_worker_accepts_long_agentic_message_histories_up_to_1024():
+    long_history = [{"role": "user" if idx % 2 == 0 else "assistant", "content": f"turn {idx}"} for idx in range(256)]
+    validated = openai_worker._request({**_source(), "messages": long_history})
+    assert len(validated["messages"]) == 256
+
+    with pytest.raises(CompletionError, match="1 to 1024"):
+        openai_worker._request({**_source(), "messages": []})
+    with pytest.raises(CompletionError, match="1 to 1024"):
+        openai_worker._request({**_source(), "messages": [{"role": "user", "content": "x"}] * 1025})
+
+    req_messages, _, _, _ = client_cli._completion_request({
+        "schema": "subllm.completion-request/v1",
+        "messages": long_history,
+    })
+    assert len(req_messages) == 256
+    with pytest.raises(CompletionError, match="1 to 1024"):
+        client_cli._completion_request({
+            "schema": "subllm.completion-request/v1",
+            "messages": [{"role": "user", "content": "x"}] * 1025,
+        })

@@ -12,6 +12,7 @@ from .client_routes import complete
 from .errors import CompletionError
 
 MAX_COMPLETION_REQUEST_BYTES = 1_000_000
+MAX_COMPLETION_MESSAGES = 1024
 
 
 def _completion_timeout(value: str) -> float:
@@ -36,10 +37,10 @@ def _completion_request(source: Any) -> tuple[
     messages = source.get("messages")
     if (
         not isinstance(messages, list)
-        or not 1 <= len(messages) <= 128
+        or not 1 <= len(messages) <= MAX_COMPLETION_MESSAGES
         or any(not isinstance(message, Mapping) for message in messages)
     ):
-        raise CompletionError("completion request messages must contain 1 to 128 objects")
+        raise CompletionError(f"completion request messages must contain 1 to {MAX_COMPLETION_MESSAGES} objects")
     request_id = source.get("request_id")
     if request_id is not None and (
         not isinstance(request_id, str)

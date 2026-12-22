@@ -1,0 +1,26 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-326",
+  "summary": "Raise OpenAI worker and completion message cap from 128 to 1024 for long agentic sessions",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-326/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/client_cli.py",
+    "src/subllm/openai_worker.py",
+    "tests/test_openai_worker.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
