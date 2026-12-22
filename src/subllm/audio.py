@@ -308,7 +308,7 @@ def _vosk_pcm(raw, media_type):
     return _decode_speech_pcm(raw, container)
 
 
-def _decode_speech_pcm(raw, container):
+def _decode_speech_pcm(raw, container, *, rate=16000):
     try:
         import av
     except ImportError:
@@ -317,12 +317,12 @@ def _decode_speech_pcm(raw, container):
     pcm = bytearray()
     try:
         with av.open(io.BytesIO(raw), mode="r", format=container) as clip:
-            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
 
             def append(frames):
                 for frame in frames:
                     size = frame.samples * 2
-                    if len(pcm) + size > MAX_AUDIO_SECONDS * 16000 * 2:
+                    if len(pcm) + size > MAX_AUDIO_SECONDS * rate * 2:
                         raise ValueError
                     pcm.extend(memoryview(frame.planes[0])[:size])
 
@@ -526,8 +526,9 @@ def _remote_transcribe(model, audio, media_type, options, timeout):
         raise SpeechError("SPEECH_PARAMETER_INVALID", "Unsupported remote STT parameters")
     extension = {"audio/webm": "webm", "audio/ogg": "ogg"}.get(media_type, "wav")
     if _speech_url("stt") == _OPENROUTER_SPEECH_URLS["stt"]:
-        if "initial_prompt" in options:
-            raise SpeechError("SPEECH_PARAMETER_INVALID", "OpenRouter STT does not support a portable initial prompt")
+        # OpenRouter JSON audio transcriptions do not accept a portable initial_prompt field;
+        # drop it instead of breaking existing desktop clients that send name hints.
+        options.pop("initial_prompt", None)
         if options.get("language"):
             options["language"] = options["language"].replace("_", "-").split("-", 1)[0].lower()
         body = {"model": model, "input_audio": {"data": base64.b64encode(audio).decode(), "format": extension},
@@ -599,7 +600,7 @@ def _remote_synthesize(model, text, options, timeout):
 
 def _openrouter_wav(raw):
     try:
-        pcm = _decode_speech_pcm(raw, "mp3")
+        pcm = _decode_speech_pcm(raw, "mp3", rate=24000)
     except SpeechError as error:
         if error.code == "SPEECH_BACKEND_UNAVAILABLE":
             raise
@@ -608,7 +609,7 @@ def _openrouter_wav(raw):
     with wave.open(output, "wb") as clip:
         clip.setnchannels(1)
         clip.setsampwidth(2)
-        clip.setframerate(16000)
+        clip.setframerate(24000)
         clip.writeframes(pcm)
     return output.getvalue()
 
