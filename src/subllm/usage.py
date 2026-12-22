@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -23,6 +24,22 @@ FILTERS = {"application", "provider", "status", "since", "until", "before", "lim
 _INITIALIZED_JOURNALS: set[tuple[int, int]] = set()
 _INITIALIZED_GUARD = threading.Lock()
 _MAX_INITIALIZED_JOURNALS = 1024
+DEFAULT_USAGE_WRITE_BUDGET_SECONDS = 1.5
+MAX_USAGE_WRITE_BUDGET_SECONDS = 5.0
+
+
+def _usage_write_budget_seconds() -> float:
+    """Return bounded SQLite usage journal write admission budget in seconds."""
+    raw = request_environment().get("SUBLLM_USAGE_JOURNAL_BUDGET_SECONDS")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_USAGE_WRITE_BUDGET_SECONDS
+    try:
+        budget = float(str(raw).strip())
+    except ValueError:
+        return DEFAULT_USAGE_WRITE_BUDGET_SECONDS
+    if not math.isfinite(budget) or budget <= 0 or budget > MAX_USAGE_WRITE_BUDGET_SECONDS:
+        return DEFAULT_USAGE_WRITE_BUDGET_SECONDS
+    return budget
 
 
 class _JournalBurst:
@@ -46,7 +63,7 @@ def _usage_transaction(path, key):
             burst = _JOURNAL_BURSTS[key] = _JournalBurst()
         burst.writers += 1
     try:
-        with _sqlite_write_slot(path, True, budget_seconds=0.5) as timeout:
+        with _sqlite_write_slot(path, True, budget_seconds=_usage_write_budget_seconds()) as timeout:
             # Each caller owns its transaction. Only the final close may run on a different thread.
             db = sqlite3.connect(path, timeout=timeout, check_same_thread=False)
             try:

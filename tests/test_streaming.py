@@ -379,3 +379,48 @@ def test_real_native_tls_stream_reuses_policy_and_wire_limits(
         else:
             assert requests[0][0].endswith(":streamGenerateContent?alt=sse")
             assert wire["generationConfig"]["maxOutputTokens"] == 8
+
+
+def test_reasoning_only_empty_stream_fails_over_to_backup_route(monkeypatch, tmp_path):
+    empty_reasoning_frames = [
+        sse({"choices": [{"index": 0, "delta": {"reasoning_content": "thinking..."}, "finish_reason": ""}]}),
+        sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 3, "completion_tokens": 4}}),
+        sse("[DONE]"),
+    ]
+    call_count = 0
+    seen_bodies = []
+
+    class SplitStreamServer(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            nonlocal call_count
+            call_count += 1
+            seen_bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            frames = empty_reasoning_frames if call_count == 1 else openai_frames()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for chunk in frames:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SplitStreamServer)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        policy(monkeypatch, tmp_path, f"http://127.0.0.1:{server.server_port}", fallback=True)
+        result = stream_complete(
+            "onedev-agent", "code-edit", [{"role": "user", "content": "test"}],
+        ).result()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(3)
+    assert call_count == 2
+    assert seen_bodies[0]["model"] == "test-stream-model"
+    assert seen_bodies[1]["model"] == "test-stream-backup"
+    assert result.content == '{"value":1}'
+    assert result.model == "test-stream-backup"

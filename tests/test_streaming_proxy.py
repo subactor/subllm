@@ -408,3 +408,93 @@ def test_custom_provider_non_stream_forwards_tools_and_returns_tool_calls(monkey
     assert choice["finish_reason"] == "tool_calls"
     assert choice["message"]["content"] is None
     assert choice["message"]["tool_calls"][0]["function"]["name"] == "list_files"
+
+
+def test_proxy_stream_reasoning_only_empty_fails_over_before_headers(monkeypatch, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from test_streaming import sse
+
+    empty_frames = [
+        sse({"choices": [{"index": 0, "delta": {"reasoning_content": "plan"}, "finish_reason": ""}]}),
+        sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 3, "completion_tokens": 2}}),
+        sse("[DONE]"),
+    ]
+    calls = []
+
+    class FailoverUpstreamHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"])
+            frames = empty_frames if len(calls) == 1 else openai_frames()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for frame in frames:
+                self.wfile.write(frame)
+                self.wfile.flush()
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), FailoverUpstreamHandler)
+    up_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+    up_thread.start()
+    try:
+        policy(monkeypatch, tmp_path, f"http://127.0.0.1:{upstream.server_port}", fallback=True)
+        with proxy_server(monkeypatch) as base:
+            req = Request(
+                f"{base}/v1/chat/completions",
+                data=json.dumps({
+                    "model": "onedev-agent/code-edit",
+                    "messages": [{"role": "user", "content": "test"}],
+                    "stream": True,
+                }).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req, timeout=20) as resp:
+                assert resp.status == 200
+                assert resp.headers.get("X-Subactor-Provider") == "stream_backup"
+                assert resp.headers.get("X-Subactor-Model") == "test-stream-backup"
+                body = resp.read().decode()
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+        up_thread.join(3)
+    assert calls == ["test-stream-model", "test-stream-backup"]
+    chunks = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: {")]
+    content = "".join(c.get("choices", [{}])[0].get("delta", {}).get("content", "") for c in chunks)
+    assert "data: [DONE]" in body
+    assert content == '{"value":1}'
+
+
+def test_proxy_stream_all_routes_empty_returns_http_502(monkeypatch, tmp_path):
+    from urllib.error import HTTPError
+
+    from test_streaming import sse
+
+    empty_frames = [
+        sse({"choices": [{"index": 0, "delta": {"reasoning_content": "plan"}, "finish_reason": ""}]}),
+        sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 3, "completion_tokens": 2}}),
+        sse("[DONE]"),
+    ]
+    with provider(empty_frames) as (upstream, requests, *_):
+        policy(monkeypatch, tmp_path, upstream, fallback=False)
+        with proxy_server(monkeypatch) as base:
+            req = Request(
+                f"{base}/v1/chat/completions",
+                data=json.dumps({
+                    "model": "onedev-agent/code-edit",
+                    "messages": [{"role": "user", "content": "test"}],
+                    "stream": True,
+                }).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with pytest.raises(HTTPError) as exc_info:
+                urlopen(req, timeout=20)
+            body = json.loads(exc_info.value.read().decode())
+            exc_info.value.close()
+    assert exc_info.value.code == 502
+    assert body["error"]["code"] == "SUBLLM-RESPONSE-QUALITY-REJECTED"
+    assert len(requests) == 1
