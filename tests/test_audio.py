@@ -24,7 +24,13 @@ def test_openrouter_stt_uses_json_and_returns_existing_envelope(monkeypatch):
         return '{"text":"Pokaż urządzenia."}'.encode()
 
     monkeypatch.setattr(audio, "_remote_request", request)
-    result = audio._remote_transcribe("qwen/qwen3-asr-0.6b", b"fixture", "audio/webm", {"language": "pl-PL"}, 12)
+    result = audio._remote_transcribe(
+        "qwen/qwen3-asr-0.6b",
+        b"fixture",
+        "audio/webm",
+        {"language": "pl-PL", "initial_prompt": "Subactor, Willmux"},
+        12,
+    )
     assert result["schema"] == "subllm.speech-transcription/v1"
     assert result["text"] == "Pokaż urządzenia."
 
@@ -39,9 +45,9 @@ def test_openrouter_tts_uses_mp3_and_returns_mono_wav(monkeypatch):
         }
         return b"fixture"
 
-    def decode(raw, container):
-        assert (raw, container) == (b"fixture", "mp3")
-        return b"\0\0" * 1600
+    def decode(raw, container, *, rate=16000):
+        assert (raw, container, rate) == (b"fixture", "mp3", 24000)
+        return b"\0\0" * 2400
 
     monkeypatch.setattr(audio, "_remote_request", request)
     monkeypatch.setattr(audio, "_decode_speech_pcm", decode)
@@ -49,7 +55,7 @@ def test_openrouter_tts_uses_mp3_and_returns_mono_wav(monkeypatch):
     assert result["media_type"] == "audio/wav"
     with wave.open(io.BytesIO(base64.b64decode(result["audio_base64"]))) as output:
         assert (output.getnchannels(), output.getsampwidth(), output.getframerate(), output.getnframes()) == (
-            1, 2, 16000, 1600,
+            1, 2, 24000, 2400,
         )
 
 

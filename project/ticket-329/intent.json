@@ -1,0 +1,75 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-329",
+  "summary": "Depend on procache 0.2.0 from PyPI",
+  "workstream": "integration",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-329/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "pyproject.toml",
+    "uv.lock"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "targetBranch": "main",
+    "acceptedBaseSha": "ae0a827b116975fcbf465b6de753774ae2961e8e",
+    "outcome": "subllm declares procache==0.2.0 once in the cache extra (reused by test via subactor-subllm[cache]) and locks procache 0.2.0 from PyPI in uv.lock.",
+    "complexity": "S",
+    "estimatedMinutes": 25,
+    "budgets": {
+      "maxImplementationFiles": 2,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "runtimeDependencies": [],
+    "nonGoals": [
+      "Modifying governance-owned release verifier scripts in this integration-workstream ticket.",
+      "Upgrading or restarting the live proxy environment."
+    ],
+    "architecture": {
+      "status": "accepted",
+      "decision": "Consolidate all three subactor-procache declarations into one procache==0.2.0 entry in [project.optional-dependencies].cache, reference subactor-subllm[cache] in test, remove the dev git pin, and regenerate uv.lock.",
+      "components": [
+        {
+          "name": "packaging-metadata",
+          "paths": [
+            "pyproject.toml",
+            "uv.lock"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "rollback": "Revert the commit to restore pyproject.toml and uv.lock.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "./project/governance-check.sh --base origin/main",
+          "python3 -m pytest -q"
+        ],
+        "evidence": "uv.lock resolves procache 0.2.0 from PyPI and pytest suite passes."
+      }
+    ]
+  }
+}

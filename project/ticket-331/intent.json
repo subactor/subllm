@@ -1,0 +1,25 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-331",
+  "summary": "Preserve OpenRouter STT initial_prompt compatibility and 24kHz TTS WAV",
+  "workstream": "application",
+  "classification": {
+    "kind": "SERVICE",
+    "priority": "P2",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-331/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/audio.py",
+    "tests/test_audio.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}

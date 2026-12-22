@@ -23,14 +23,14 @@ classifiers = [
 
 [project.optional-dependencies]
 cache = [
-  "subactor-procache==0.1.0",
+  "procache==0.2.0",
 ]
 gateway = ["mcp==1.30.0", "uvicorn>=0.35,<1", "psycopg[binary]>=3.2,<4"]
 cursor = [
   "cursor-sdk>=1.0.28,<2",
 ]
 test = [
-  "subactor-procache==0.1.0",
+  "subactor-subllm[cache]",
   "mcp==1.30.0",
   "uvicorn>=0.35,<1",
   "psycopg[binary]>=3.2,<4",
@@ -43,7 +43,6 @@ test = [
 [dependency-groups]
 dev = [
   "PyYAML>=6,<7",
-  "subactor-procache @ git+https://github.com/dockuri/procache.git@7fe316c9b0ac45d9747ddf90afc7c7969084cbb1",
 ]
 
 [project.scripts]

@@ -34,7 +34,7 @@ REPRESENTATIVE_ROUTES: tuple[tuple[str, str], ...] = (
 EXPECTED_ROUTE_PROVIDER = "zai"
 EXPECTED_ROUTE_MODEL = "glm-5.4"
 DEFAULT_MAX_DAILY_PUBLICATIONS = 5
-PROCACHE_PACKAGE = "subactor-procache"
+PROCACHE_PACKAGE = "procache"
 
 
 class ReleaseVerificationError(RuntimeError):
@@ -109,7 +109,7 @@ def _parse_metadata_headers(
 
 def _extract_procache_version(requires_dist: list[str], source_label: str) -> str:
     versions: set[str] = set()
-    pattern = re.compile(r"(?i)^subactor[-_.]procache\s*==\s*([^\s;]+)")
+    pattern = re.compile(r"(?i)^(?:subactor[-_.])?procache\s*==\s*([^\s;]+)")
     for req in requires_dist:
         match = pattern.match(req)
         if match:
