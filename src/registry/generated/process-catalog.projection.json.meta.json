@@ -1,5 +1,5 @@
 {
-  "artifactSha256": "sha256:4b8e39718a2ead991f03d024bb2f0bde3ab4f94a88ebf8c330cd54232e5bbc93",
+  "artifactSha256": "sha256:255dda9f27c28e456dc718bc5ed74d3da173655352c02f071e64e8adc0059151",
   "entryCount": 17,
   "extraArtifacts": [
     {
@@ -14,7 +14,7 @@
   },
   "projectionId": "PROCESS_CATALOG_V1",
   "schema": "wellmanifest.registry/sidecar/v1",
-  "semanticSha256": "sha256:3feef9865a982572285a18747593999718fb2ceb09f0510beb96bd737bf03cb8",
+  "semanticSha256": "sha256:e2c5f22fee990d2be8df26c58023e8ba93b0d760fb47adcac51bfe3a980cee24",
   "source": "src/registry/process-catalog.registry.policy",
   "specSha256": "sha256:93d857784fd3ea5f83cbf005f6088686a832104d1802d6e4124bc93b20ae781e",
   "target": "src/registry/generated/process-catalog.projection.json",
