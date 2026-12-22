@@ -7,6 +7,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/configured-route/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -18,6 +19,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/create-plan/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -29,6 +31,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/edit-process/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -40,6 +43,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/export-routing-contract/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -51,6 +55,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/get-receipt/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -62,6 +67,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/import-credentials/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -73,6 +79,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/inspect-policy/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -84,6 +91,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/list-applications/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -95,6 +103,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/list-events/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -106,6 +115,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/list-providers/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -117,6 +127,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/list-routes/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -128,6 +139,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/observe-credentials/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -139,6 +151,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/record-gateway-exchange/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -150,6 +163,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/record-usage/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -161,6 +175,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/resolve-route/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -172,6 +187,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/usage/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
@@ -183,6 +199,7 @@
         "read"
       ],
       "id": "poa://subactor.subllm/process/validate-policy/v1",
+      "owner": "service:subllm",
       "source_id": "POA_PROCESSES",
       "source_kind": "poa-process",
       "source_path": "policy/adopted/poa/process-catalog.json",
