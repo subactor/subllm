@@ -25,7 +25,7 @@ def _write_synthetic_dists(
     version: str = "1.14.0",
     requires_dist: tuple[str, ...] = (
         "jsonschema==4.26.0",
-        'subactor-procache==0.1.0; extra == "cache"',
+        'procache==0.2.0; extra == "cache"',
     ),
 ) -> tuple[Path, Path]:
     dist_dir.mkdir(parents=True, exist_ok=True)
@@ -69,7 +69,7 @@ def test_dist_artifacts_reject_direct_url_and_unexpected_files(tmp_path: Path) -
         bad_url_dir,
         requires_dist=(
             "jsonschema==4.26.0",
-            'subactor-procache @ git+https://github.com/dockuri/procache.git@7fe316c9; extra == "cache"',
+            'procache @ git+https://github.com/dockuri/procache.git@7fe316c9; extra == "cache"',
         ),
     )
     with pytest.raises(VERIFIER.ReleaseVerificationError, match="DIRECT_URL_DEPENDENCY_FORBIDDEN"):
@@ -160,13 +160,13 @@ def test_pypi_preconditions_fail_closed_on_missing_procache_and_daily_cap() -> N
             pypi_base_url="https://pypi.org",
             package_name="subactor-subllm",
             version="1.14.0",
-            procache_version="0.1.0",
+            procache_version="0.2.0",
             expected_digests=expected,
             utc_today="2026-11-11",
             fetch_json=missing_procache,
         )
 
-    procache_ok = {"releases": {"0.1.0": [{"filename": "subactor_procache-0.1.0-py3-none-any.whl", "yanked": False}]}}
+    procache_ok = {"releases": {"0.2.0": [{"filename": "procache-0.2.0-py3-none-any.whl", "yanked": False}]}}
     five_today = {
         "releases": {
             f"1.13.{idx}": [{"upload_time_iso_8601": "2026-11-11T01:00:00Z"}]
@@ -175,7 +175,7 @@ def test_pypi_preconditions_fail_closed_on_missing_procache_and_daily_cap() -> N
     }
 
     def capped_fetch(url: str) -> tuple[int, dict[str, Any] | None]:
-        if "subactor-procache" in url:
+        if "/pypi/procache/" in url:
             return 200, procache_ok
         return 200, five_today
 
@@ -184,7 +184,7 @@ def test_pypi_preconditions_fail_closed_on_missing_procache_and_daily_cap() -> N
             pypi_base_url="https://pypi.org",
             package_name="subactor-subllm",
             version="1.14.0",
-            procache_version="0.1.0",
+            procache_version="0.2.0",
             expected_digests=expected,
             utc_today="2026-11-11",
             fetch_json=capped_fetch,
@@ -198,7 +198,7 @@ def test_pypi_preconditions_fail_closed_on_missing_procache_and_daily_cap() -> N
     }
 
     def allowed_fetch(url: str) -> tuple[int, dict[str, Any] | None]:
-        if "subactor-procache" in url:
+        if "/pypi/procache/" in url:
             return 200, procache_ok
         return 200, four_today
 
@@ -206,7 +206,7 @@ def test_pypi_preconditions_fail_closed_on_missing_procache_and_daily_cap() -> N
         pypi_base_url="https://pypi.org",
         package_name="subactor-subllm",
         version="1.14.0",
-        procache_version="0.1.0",
+        procache_version="0.2.0",
         expected_digests=expected,
         utc_today="2026-11-11",
         fetch_json=allowed_fetch,
