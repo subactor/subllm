@@ -184,7 +184,8 @@ def invoke_stream(
                         break
                     if kind not in {"provider_event", "text_delta", "tool_call_delta", "usage"}:
                         raise stream_error("INVALID-EVENT")
-                    controller.observed = True
+                    if (kind == "text_delta" and frame["text"]) or kind == "tool_call_delta":
+                        controller.observed = True
                     if kind == "text_delta":
                         text += frame["text"]
                         if len(text.encode()) > MAX_OUTPUT:

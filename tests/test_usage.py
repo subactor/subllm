@@ -881,3 +881,37 @@ def test_overlapping_writes_keep_the_wal_until_the_last_caller_exits(monkeypatch
         assert two.result(timeout=15)
     assert not wal.exists()
     assert query_usage({})["summary"]["attempts"] == 2
+
+
+def test_usage_write_budget_defaults_and_clamps_invalid_env(monkeypatch):
+    from subllm import usage
+
+    monkeypatch.delenv("SUBLLM_USAGE_JOURNAL_BUDGET_SECONDS", raising=False)
+    assert usage._usage_write_budget_seconds() == 1.5
+
+    monkeypatch.setenv("SUBLLM_USAGE_JOURNAL_BUDGET_SECONDS", "4.5")
+    assert usage._usage_write_budget_seconds() == 4.5
+
+    for invalid in ("", "0", "-1", "10", "nan", "inf", "abc"):
+        monkeypatch.setenv("SUBLLM_USAGE_JOURNAL_BUDGET_SECONDS", invalid)
+        assert usage._usage_write_budget_seconds() == 1.5
+
+
+def test_usage_record_passes_configured_write_budget_to_slot(monkeypatch):
+    from contextlib import contextmanager
+
+    from subllm import interaction_store
+
+    seen_budgets = []
+    real_slot = interaction_store._sqlite_write_slot
+
+    @contextmanager
+    def capture_slot(path, write, *, budget_seconds=5):
+        seen_budgets.append(budget_seconds)
+        with real_slot(path, write, budget_seconds=budget_seconds) as timeout:
+            yield timeout
+
+    monkeypatch.setattr(interaction_store, "_sqlite_write_slot", capture_slot)
+    monkeypatch.setenv("SUBLLM_USAGE_JOURNAL_BUDGET_SECONDS", "4.25")
+    assert record(request_id="configured-budget", strict=True) is True
+    assert seen_budgets == [4.25]

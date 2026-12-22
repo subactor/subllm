@@ -1,0 +1,84 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-328",
+  "summary": "Allow pre-output stream failover and configurable usage journal write budget",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "regression"
+  },
+  "allowedPaths": [
+    "project/ticket-328/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/proxy_stream.py",
+    "src/subllm/stream_transport.py",
+    "src/subllm/usage.py",
+    "tests/test_streaming.py",
+    "tests/test_streaming_proxy.py",
+    "tests/test_usage.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "acceptedBaseSha": "05d594542969d42d037e8afa24e6c59a1822cb36",
+    "targetBranch": "main",
+    "outcome": "Allow streaming failover when an upstream attempt fails or yields empty output before emitting visible text/tool_calls, delay SSE HTTP 200 headers until first visible output or completion, and make SQLite usage journal write admission budget configurable via SUBLLM_USAGE_JOURNAL_BUDGET_SECONDS (default 1.5s, cap 5.0s) for PLF-39562.",
+    "nonGoals": [
+      "Retrying after visible text_delta or tool_call_delta has already been emitted to callers."
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 25,
+    "budgets": {
+      "maxImplementationFiles": 6,
+      "maxAffectedComponents": 2,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Only mark controller.observed and flush SSE HTTP 200 headers once visible text or tool-call output arrives (or at terminal completion), and expose a bounded SUBLLM_USAGE_JOURNAL_BUDGET_SECONDS setting (default 1.5s) in usage._usage_transaction().",
+      "components": [
+        {
+          "name": "subllm-streaming-and-usage",
+          "paths": [
+            "src/subllm/usage.py",
+            "src/subllm/stream_transport.py",
+            "src/subllm/proxy_stream.py",
+            "tests/test_usage.py",
+            "tests/test_streaming.py",
+            "tests/test_streaming_proxy.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the commit."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "PYTHONPATH=src .venv/bin/python -m pytest -p no:cacheprovider -q tests/test_usage.py tests/test_usage_indexes.py tests/test_streaming.py tests/test_streaming_proxy.py tests/test_stream_protocol.py tests/test_response_quality.py tests/test_quality_reason_journal.py",
+          "./project/governance-check.sh --no-cache",
+          "./project/governance-check.sh --no-cache --actor ci",
+          "wellman check"
+        ],
+        "evidence": "All usage, streaming, proxy, protocol, and quality regression tests plus governance and wellman checks pass cleanly."
+      }
+    ]
+  }
+}

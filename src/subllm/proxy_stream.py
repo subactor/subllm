@@ -99,12 +99,13 @@ def serve_stream(handler, payload, model, app, function, timeout, request_id, ti
                                    "subllm": {"request_id": request_id, "heartbeat": True,
                                               "provisional": True}})
                     continue
-                opened = event.kind == "provider_event" and event.native_type == "opened"
                 if event.kind not in {"text_delta", "tool_call_delta", "completed", "cancelled",
-                                      "error", "tool_required"} and not opened:
+                                      "error", "tool_required"}:
                     continue
                 terminal = event.response is not None
                 if not sent_headers:
+                    if event.kind == "text_delta" and not event.text:
+                        continue
                     if terminal and event.kind not in {"completed", "tool_required"}:
                         logger.warning(
                             "proxy stream aborted before headers: request_id=%s provider=%s model=%s kind=%s code=%s",
@@ -128,8 +129,6 @@ def serve_stream(handler, payload, model, app, function, timeout, request_id, ti
                         handler.send_header("X-Subactor-Ticket", ticket)
                     handler.end_headers()
                     sent_headers = True
-                if opened:
-                    continue
                 if not terminal:
                     write(chunk(event, text=event.text,
                                 tools=json.loads(event.data) if event.kind == "tool_call_delta" else None))
