@@ -58,6 +58,33 @@ def test_one_budget_spans_multiple_selection_queries(tmp_path, monkeypatch):
                                  complete=complete, max_context_queries=2)
     assert calls == ['code-context', 'code-context']
     assert observed.value.code_edit_receipt['context_calls'] == 2
+    assert observed.value.code_edit_receipt['remaining_context_queries'] == 0
+    assert observed.value.diagnostic_code == 'SUBLLM-CODE-CONTEXT-BUDGET'
+
+
+def test_progress_events_distinguish_phases_and_bound_attempt_duration(tmp_path, monkeypatch):
+    ctx = context(tmp_path)
+    monkeypatch.setattr(dsl_edit, 'extract_context', lambda *a: ctx)
+    events = []
+
+    def complete(*args, **kwargs):
+        answer = {'ids': ['auth']} if args[1] == 'code-context' else {
+            'edits': [{'id': 'auth', 'file_sha256': hashlib.sha256(ctx.sources['auth.py']).hexdigest(),
+                       'replacement': 'def allowed():\n    return False\n'}], 'summary': 'repair'}
+        return SimpleNamespace(content=json.dumps(answer), provider='fixture', model='fixture')
+
+    result = dsl_edit.execute_dsl_edit(tmp_path, 'repair', provider=None, environ={}, timeout_seconds=30,
+                                      complete=complete, max_context_queries=5, progress_sink=events.append)
+    completed = {(event['phase'], event['status']) for event in events}
+    assert {('extraction', 'started'), ('selection', 'started'), ('generation', 'started'),
+            ('verify', 'done'), ('apply', 'done'), ('run', 'done')} <= completed
+    query_events = [event for event in events if event['phase'] == 'query']
+    assert len(query_events) == 4
+    assert all(event['duration_ms'] >= 0 for event in query_events)
+    assert all(event['remaining_context_queries'] >= 0 for event in query_events)
+    assert all(event['run_id'] == events[0]['run_id'] for event in events)
+    receipt = json.loads(result[2])
+    assert receipt['progress']['remaining_context_queries'] == 4
 
 
 def test_progress_sink_failure_cannot_retry_a_completion(tmp_path, monkeypatch):

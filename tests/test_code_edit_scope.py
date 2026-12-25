@@ -78,6 +78,45 @@ def test_scope_rejects_symlinked_context_and_stale_intent(scoped_repository):
         parsed.verify()
 
 
+def test_forbidden_intent_paths_cannot_be_write_or_read_scope(scoped_repository):
+    root, value = scoped_repository
+    intent_path = root / 'project/ticket-001/intent.json'
+    intent_path.write_text(json.dumps({'ticket': 'ticket-001',
+                                       'allowedPaths': ['src/**', 'project/ticket-001/**'],
+                                       'forbiddenPaths': ['project/ticket-*/user-*.md']}))
+    value['intent_sha256'] = hashlib.sha256(intent_path.read_bytes()).hexdigest()
+    value['write_paths'] = ['project/ticket-001/user-agent.md']
+    with pytest.raises(CompletionError, match='forbidden'):
+        parse_scope(root, value)
+    value['write_paths'] = ['src/auth.py', 'src/new.py']
+    value['read_paths'] = ['project/ticket-001/user-notes.md']
+    with pytest.raises(CompletionError, match='forbidden'):
+        parse_scope(root, value)
+
+
+def test_scoped_selection_query_count_ignores_unrelated_repository_size(scoped_repository):
+    from subllm.code_context import select_code_context
+
+    root, value = scoped_repository
+    scope = parse_scope(root, value)
+    names = ['src/auth.py', 'src/dependency.py', *(f'src/unrelated-{i}.py' for i in range(3000))]
+    inventory = [record(name, str(index)) for index, name in enumerate(names)]
+    selected_names = scope.source_names(names)
+    assert len(inventory) == 3002
+    assert selected_names == ['src/auth.py', 'src/dependency.py']
+    context = CodeContext([item for item in inventory if item['source']['path'] in selected_names],
+                          {name: (root / name).read_bytes() for name in selected_names}, {})
+    calls = []
+
+    def query(function, instruction, payload):
+        calls.append((function, len(payload['records'])))
+        return {'ids': [payload['records'][0]['id']]}
+
+    selected = select_code_context(context, 'repair', query)
+    assert calls == [('code-context', 2)]
+    assert [item['source']['path'] for item in selected] == ['src/auth.py']
+
+
 def test_extraction_filters_before_reading_unrelated_sources(scoped_repository, monkeypatch):
     root, value = scoped_repository
     names = ['src/auth.py', 'src/dependency.py', *(f'src/unrelated-{i}.py' for i in range(2000))]

@@ -27,19 +27,25 @@ class CodeEditProgress:
         self.edit_calls = 0
         self.sequence = 0
         self.attempts: list[dict] = []
+        self._attempt_started: dict[str, float] = {}
 
     def emit(self, phase: str, status: str, attempt: dict | None = None) -> None:
         self.sequence += 1
+        now = time.monotonic()
         event = {
             'schema': 'subllm.code-edit-progress/v1', 'run_id': self.run_id,
             'sequence': self.sequence, 'phase': phase, 'status': status,
-            'elapsed_ms': round((time.monotonic() - self.started) * 1000),
-            'remaining_ms': max(0, round((self.timeout - (time.monotonic() - self.started)) * 1000)),
+            'elapsed_ms': round((now - self.started) * 1000),
+            'remaining_ms': max(0, round((self.timeout - (now - self.started)) * 1000)),
             'context_calls': self.context_calls, 'max_context_queries': self.maximum,
+            'remaining_context_queries': max(0, self.maximum - self.context_calls),
             'edit_calls': self.edit_calls,
         }
-        if attempt:
-            event.update({k: attempt[k] for k in ('query_id', 'function', 'record_count')})
+        if attempt is not None:
+            for key in ('query_id', 'function', 'record_count', 'response_attempt', 'duration_ms',
+                        'validation_error', 'provider', 'model'):
+                if key in attempt:
+                    event[key] = attempt[key]
         if self.sink is not None:
             try:
                 self.sink(event)
@@ -66,14 +72,25 @@ class CodeEditProgress:
         attempt = {'query_id': f'{self.run_id}:{len(self.attempts) + 1}', 'function': function,
                    'input_bytes': len(body), 'input_sha256': digest(body),
                    'record_count': len(payload.get('records', [])),
-                   'response_attempt': response_attempt, 'status': 'started'}
+                   'response_attempt': response_attempt, 'status': 'started', 'duration_ms': 0}
         self.attempts.append(attempt)
+        self._attempt_started[attempt['query_id']] = time.monotonic()
         self.emit('query', 'started', attempt)
         return attempt
+
+    def finish(self, attempt: dict, status: str, **fields) -> None:
+        """Record one completed attempt exactly once and publish its measured duration."""
+        started = self._attempt_started.pop(attempt['query_id'], None)
+        attempt['status'] = status
+        if started is not None:
+            attempt['duration_ms'] = max(0, round((time.monotonic() - started) * 1000))
+        attempt.update(fields)
+        self.emit('query', status, attempt)
 
     def summary(self) -> dict:
         return {'schema': 'subllm.code-edit-attempts/v1', 'run_id': self.run_id,
                 'max_context_queries': self.maximum, 'context_calls': self.context_calls,
+                'remaining_context_queries': max(0, self.maximum - self.context_calls),
                 'edit_calls': self.edit_calls, 'sink_failed': self.sink_failed}
 
     def receipt(self) -> dict:

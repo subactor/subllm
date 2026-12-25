@@ -82,12 +82,16 @@ class CodeEditScope:
             raise CompletionError('code edit context intent binding is stale')
         intent = json.loads(data, object_pairs_hook=_object)
         allowed = intent.get('allowedPaths') if isinstance(intent, dict) else None
+        forbidden = intent.get('forbiddenPaths', []) if isinstance(intent, dict) else None
         if (not isinstance(intent, dict) or intent.get('ticket') != self.ticket or not isinstance(allowed, list)
                 or not all(isinstance(p, str) and p for p in allowed)
+                or not isinstance(forbidden, list) or not all(isinstance(p, str) and p for p in forbidden)
                 or any(not any(fnmatch.fnmatchcase(name, p) for p in allowed) for name in self.write_paths)):
             raise CompletionError('code edit context write paths exceed the bound intent')
         for name in (*self.write_paths, *self.read_paths):
             safe_path(self.root, name)
+            if any(fnmatch.fnmatchcase(name, pattern) for pattern in forbidden):
+                raise CompletionError('code edit context path is forbidden by the bound intent')
 
     def source_names(self, names: list[str]) -> list[str]:
         """Keep Git visibility and existing extractor ignore rules in force."""
