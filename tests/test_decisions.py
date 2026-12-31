@@ -217,6 +217,48 @@ def test_legacy_nonnumeric_score_labels_preserve_finite_native_level(native_serv
     assert set(result["probabilities"]["risk"]) == set(labels)
 
 
+def test_native_d1_argmax_score_is_accepted_and_contradictory_score_rejected(native_server):
+    # Matches live llama-server b13355 d1:2b response shape where score is argmax index 1.0
+    # while expected value is 0.7445819.
+    probs = {
+        "0": 0.4178656029785061,
+        "1": 0.4196868941874434,
+        "2": 0.16244750283405052,
+    }
+    native_server.reply = {
+        "model": "d1:2b",
+        "usage": {"input_tokens": 74, "output_tokens": 0},
+        "answers": {
+            "risk": {
+                "type": "score",
+                "score": 1.0,
+                "probabilities": probs,
+                "confidence": probs["1"],
+            },
+        },
+    }
+    result = decide_legacy(
+        {"model": "d1:2b", "state": {"query": "read"}, "questions": [
+            {"id": "risk", "type": "score", "question": "Risk?", "options": ["1", "2", "3"]}]},
+        application="cotutorial",
+        function="decide",
+        base_url=native_server.base_url,
+    )
+    assert result["answers"]["risk"] == pytest.approx(1.7445819, abs=1e-6)
+    assert result["usage"]["output_tokens"] == 0
+
+    for bad_score in (2.0, 0.9):
+        native_server.reply["answers"]["risk"]["score"] = bad_score
+        with pytest.raises(DecisionError, match="contradicts"):
+            decide_legacy(
+                {"model": "d1:2b", "state": {"query": "read"}, "questions": [
+                    {"id": "risk", "type": "score", "question": "Risk?", "options": ["1", "2", "3"]}]},
+                application="cotutorial",
+                function="decide",
+                base_url=native_server.base_url,
+            )
+
+
 def test_d1_ultra_decision_model_resolution_and_exports(monkeypatch):
     import subllm
     from subllm.decisions import (
