@@ -259,6 +259,48 @@ def test_native_d1_argmax_score_is_accepted_and_contradictory_score_rejected(nat
             )
 
 
+def test_native_d1_rounded_expected_score_is_accepted(native_server):
+    # Matches live llama-server b13355 3q d1:2b response where argmax is 0 (0.4974)
+    # yet score is round(E[k]) = round(0.5370) = 1.0.
+    probs = {
+        "0": 0.4974098885582382,
+        "1": 0.46817777699876867,
+        "2": 0.03441233444299299,
+    }
+    native_server.reply = {
+        "model": "d1:2b",
+        "usage": {"input_tokens": 215, "output_tokens": 0},
+        "answers": {
+            "risk": {
+                "type": "score",
+                "score": 1.0,
+                "probabilities": probs,
+                "confidence": probs["0"],
+            },
+        },
+    }
+    result = decide_legacy(
+        {"model": "d1:2b", "state": {"query": "read"}, "questions": [
+            {"id": "risk", "type": "score", "question": "Risk?", "options": ["1", "2", "3"]}]},
+        application="cotutorial",
+        function="decide",
+        base_url=native_server.base_url,
+    )
+    assert result["answers"]["risk"] == pytest.approx(1.5370024, abs=1e-6)
+    assert result["usage"]["output_tokens"] == 0
+
+    for bad_score in (2.0, 0.9):
+        native_server.reply["answers"]["risk"]["score"] = bad_score
+        with pytest.raises(DecisionError, match="contradicts"):
+            decide_legacy(
+                {"model": "d1:2b", "state": {"query": "read"}, "questions": [
+                    {"id": "risk", "type": "score", "question": "Risk?", "options": ["1", "2", "3"]}]},
+                application="cotutorial",
+                function="decide",
+                base_url=native_server.base_url,
+            )
+
+
 def test_d1_ultra_decision_model_resolution_and_exports(monkeypatch):
     import subllm
     from subllm.decisions import (

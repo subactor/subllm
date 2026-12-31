@@ -172,12 +172,10 @@ def _validate_response(data, questions, model):
             score = _number(answer.get("score"), maximum=len(options) - 1)
             expected = sum(int(k) * v for k, v in probabilities.items())
             level = int(round(score))
-            argmax_ok = (
-                abs(score - level) <= 0.000001
-                and str(level) in probabilities
-                and probabilities[str(level)] >= max(probabilities.values()) - 0.000001
-            )
-            if abs(score - expected) > 0.001 and not argmax_ok:
+            is_integer = abs(score - level) <= 0.000001 and str(level) in probabilities
+            rounded_expected_ok = is_integer and abs(score - expected) <= 0.5 + 0.000001
+            argmax_ok = is_integer and probabilities[str(level)] >= max(probabilities.values()) - 0.000001
+            if abs(score - expected) > 0.001 and not rounded_expected_ok and not argmax_ok:
                 raise DecisionError("Native score contradicts its probability distribution")
 
 

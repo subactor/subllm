@@ -1,0 +1,81 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-335",
+  "summary": "Accept native d1 rounded expected score level",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-335/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/decisions.py",
+    "tests/test_decisions.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "targetBranch": "main",
+    "acceptedBaseSha": "9b8314d15cb5afea69f25432a68a9d89f60dcbb8",
+    "outcome": "subllm.decisions._validate_response accepts native llama-server d1:2b round(E[k]) discrete score levels alongside exact expected value and argmax, while still rejecting contradictory or non-expected fractional scores.",
+    "nonGoals": [
+      "No change to choice/noul validation, probability sum checks, or legacy_json fallback logic.",
+      "No changes to llama-server or oqllm-proxy."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 20,
+    "budgets": {
+      "maxImplementationFiles": 2,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "runtimeDependencies": [],
+    "architecture": {
+      "status": "accepted",
+      "decision": "Add rounded_expected_ok (integer score within 0.5 + 1e-6 of E[k]) in _validate_response alongside exact expected-value and argmax checks.",
+      "components": [
+        {
+          "name": "native-decision-validation",
+          "paths": [
+            "src/subllm/decisions.py",
+            "tests/test_decisions.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "rollback": "Revert the rounded_expected_ok check in src/subllm/decisions.py and its regression test.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_decisions.py -q"
+        ],
+        "evidence": "All existing decision tests pass unchanged."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "pytest tests/test_decisions.py -k rounded_expected_score"
+        ],
+        "evidence": "Live 3q d1:2b score=1.0 (E[k]=0.5370, argmax=0) passes with output_tokens=0; 2.0 and 0.9 still raise DecisionError."
+      }
+    ]
+  }
+}
