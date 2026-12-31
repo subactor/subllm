@@ -1,0 +1,81 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-334",
+  "summary": "Accept native d1 argmax score alongside expected-value score",
+  "workstream": "application",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "health"
+  },
+  "allowedPaths": [
+    "project/ticket-334/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/decisions.py",
+    "tests/test_decisions.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "targetBranch": "main",
+    "acceptedBaseSha": "8dd08cb21160eb71859bcc6a7faa285661b21482",
+    "outcome": "subllm.decisions._validate_response accepts native llama-server d1:2b discrete argmax score levels alongside expected-value scores, while still rejecting contradictory or fractional non-expected scores.",
+    "nonGoals": [
+      "No change to choice/noul validation, probability sum checks, or legacy_json fallback logic.",
+      "No changes to llama-server or oqllm-proxy."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 20,
+    "budgets": {
+      "maxImplementationFiles": 2,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "runtimeDependencies": [],
+    "architecture": {
+      "status": "accepted",
+      "decision": "Mirror the existing choice argmax rule for score in _validate_response so native d1:2b discrete score indices pass without triggering slow/failing qwen3.5:4b legacy_json fallback.",
+      "components": [
+        {
+          "name": "native-decision-validation",
+          "paths": [
+            "src/subllm/decisions.py",
+            "tests/test_decisions.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "rollback": "Revert the argmax_ok check in src/subllm/decisions.py and its regression test.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "pytest tests/test_decisions.py"
+        ],
+        "evidence": "All existing decision tests pass unchanged."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "pytest tests/test_decisions.py -k argmax_score"
+        ],
+        "evidence": "Live d1:2b argmax score=1.0 is accepted while contradictory 2.0 and non-expected 0.9 are still rejected."
+      }
+    ]
+  }
+}
