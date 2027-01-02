@@ -1,0 +1,85 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-336",
+  "summary": "Add persistent GPU service registry and admission controller (PW-SEC-12, PLF-26041)",
+  "workstream": "application",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P0",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-336/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "src/subllm/gpu_services.py",
+    "tests/test_gpu_services.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "delivery": {
+    "targetBranch": "main",
+    "acceptedBaseSha": "8edde238bd93e3eb42aa187e581da3a28f4a8e89",
+    "outcome": "Add PersistentGpuServiceRegistry, GpuServiceSpec, and GpuServiceLease in src/subllm/gpu_services.py composing LocalBackendAdmission and local_base_url with VRAM budgets, strict FSM, fail-closed admission, idle eviction, and offline unit tests (PW-SEC-12 / PLF-26041).",
+    "nonGoals": [
+      "No modification to src/subllm/__init__.py or existing residency/runtime modules.",
+      "No live GPU daemon startup, network probing by default, or runtime deployment."
+    ],
+    "complexity": "S",
+    "estimatedMinutes": 25,
+    "budgets": {
+      "maxImplementationFiles": 2,
+      "maxAffectedComponents": 1,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "runtimeDependencies": [],
+    "architecture": {
+      "status": "accepted",
+      "decision": "Compose existing LocalBackendAdmission and local_base_url inside a standalone thread-safe registry module with strict state transitions and explicit VRAM accounting.",
+      "components": [
+        {
+          "name": "persistent-gpu-services",
+          "paths": [
+            "src/subllm/gpu_services.py",
+            "tests/test_gpu_services.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "rollback": "Revert src/subllm/gpu_services.py and tests/test_gpu_services.py.",
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      }
+    },
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m ruff check src/subllm/gpu_services.py tests/test_gpu_services.py",
+          "python -m compileall -q src/subllm/gpu_services.py tests/test_gpu_services.py",
+          "PYTHONPATH=src python -m pytest -q tests/test_gpu_services.py"
+        ],
+        "evidence": "Spec validation, VRAM caps, FSM, health, bounded FIFO admission, eviction, selection, and snapshot tests pass offline."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "python -m ruff check src tests",
+          "python -m compileall -q src tests",
+          "PYTHONPATH=src python -m pytest -q"
+        ],
+        "evidence": "Repository-wide lint, compileall, and pytest suite pass without regressions."
+      }
+    ]
+  }
+}
